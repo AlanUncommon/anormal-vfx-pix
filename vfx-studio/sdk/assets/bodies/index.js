@@ -5,6 +5,7 @@
  * Wire ANY Palette, Element, or Trait onto them for instant real-time rendering & DSP audio!
  */
 import { clamp, easeOutCubic, fbm2, lerp, smoothstep } from "../../core/math.js";
+import { FLAGSHIP_BODIES, CELESTIAL_SWORD_BLUEPRINT, heavenlyThunderDragon, celestialSwordArray, dragonFlameCleave, dragonFlameCleavePro, singularityEclipse } from "./flagships.js";
 
 const outExpo = t => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * clamp(t)));
 const inCubic = t => Math.pow(clamp(t), 3);
@@ -321,4 +322,6 @@ export const hitBurst = {
   }
 };
 
-export default [dimensionalSlash, blackHole, nuclearPlume, hitBurst];
+
+export { CELESTIAL_SWORD_BLUEPRINT, heavenlyThunderDragon, celestialSwordArray, dragonFlameCleave, dragonFlameCleavePro, singularityEclipse };
+export default [dimensionalSlash, blackHole, nuclearPlume, hitBurst, ...FLAGSHIP_BODIES];
