@@ -45,22 +45,63 @@ async function run() {
     if (typeof asset.draw !== "function") throw new Error("body asset must implement `draw(surf, t)`");
     const dur = Math.max(0.2, Number(asset.durationSec) || 0.8);
     const snapshots = [];
-    for (const frac of [0.15, 0.45, 0.78]) {
+    let maxHighlight = 0;
+    let activeFrames = 0;
+    let peakInsideRatio = 1;
+    let peakCx = 64, peakCy = 64;
+    const W = surf.w, H = surf.h;
+    for (const frac of [0.12, 0.28, 0.45, 0.62, 0.82]) {
       surf.clear();
       const tele = asset.draw(surf, dur * frac);
-      const px = countNonZero();
-      if (px > maxPixels) maxPixels = px;
+      let px = 0, hi = 0, inside = 0, sumX = 0, sumY = 0;
+      for (let y = 0; y < H; y++) {
+        const row = y * W;
+        const inY = y >= 3 && y < H - 3;
+        for (let x = 0; x < W; x++) {
+          const lv = surf.level[row + x];
+          if (lv > 0) {
+            px++;
+            sumX += x;
+            sumY += y;
+            if (lv >= 5) hi++;
+            if (inY && x >= 3 && x < W - 3) inside++;
+          }
+        }
+      }
+      if (px >= 40) activeFrames++;
+      if (px > maxPixels) {
+        maxPixels = px;
+        peakInsideRatio = px > 0 ? inside / px : 1;
+        peakCx = px > 0 ? sumX / px : 64;
+        peakCy = px > 0 ? sumY / px : 64;
+      }
+      if (hi > maxHighlight) maxHighlight = hi;
       snapshots.push(surf.level.slice());
       if (tele && (Number.isNaN(tele.headX) || Number.isNaN(tele.headY))) {
         throw new Error("draw() returned NaN in telemetry");
       }
     }
-    if (maxPixels < 24) throw new Error(`body draw() produced too few pixels (${maxPixels})`);
+    if (maxPixels < 220) {
+      throw new Error(`body draw() silhouette is too tiny/sparse (peak=${maxPixels}px, need >= 220px); build bold volumetric shapes with surf.poly()/surf.quadRibbon()/surf.ring()`);
+    }
+    if (maxHighlight < 24) {
+      throw new Error(`body draw() lacks bright highlight contrast (peak lv>=5 is ${maxHighlight}px); add lv=5..6 hot cores/edges and surf.glint()`);
+    }
+    if (activeFrames < 2) {
+      throw new Error(`body draw() is visible in only ${activeFrames}/5 sampled frames; ensure animation spans anticipation, peak strike, and dissolve`);
+    }
+    if (peakInsideRatio < 0.35 || peakCx < 12 || peakCx > W - 12 || peakCy < 12 || peakCy > H - 12) {
+      throw new Error("body draw() is mostly clipped at the edge of the 128x128 stage; center main shapes near (64, 64)");
+    }
     let frameDiff = 0;
     for (let i = 0; i < snapshots[0].length; i++) {
-      if (snapshots[0][i] !== snapshots[1][i] || snapshots[1][i] !== snapshots[2][i]) frameDiff++;
+      if (
+        snapshots[0][i] !== snapshots[2][i]
+        || snapshots[1][i] !== snapshots[3][i]
+        || snapshots[2][i] !== snapshots[4][i]
+      ) frameDiff++;
     }
-    if (frameDiff < 12) throw new Error("body draw() is static across frames; must animate over time `t`");
+    if (frameDiff < 40) throw new Error(`body draw() barely animates across frames (diff=${frameDiff}px); must animate clearly over time \`t\``);
   } else if (kind === "texture") {
     if (typeof asset.sample !== "function") throw new Error("texture asset must implement `sample(ctx)`");
     if (typeof asset.timeline !== "function") throw new Error("texture asset must implement `timeline(life, revealFrac)`");

@@ -13,6 +13,7 @@ import { Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { indexModuleSections, formatOutline, extractFocusedContext, parseAndApplyPatches } from "./code-indexer.mjs";
 
+const IS_WIN = process.platform === "win32";
 const AI_DIR = path.dirname(fileURLToPath(import.meta.url));
 const STUDIO_DIR = path.resolve(AI_DIR, "..");
 const PROJECTS_DIR = path.join(STUDIO_DIR, "projects");
@@ -38,13 +39,45 @@ const FORBIDDEN_PATTERNS = [
   [/\bMath\.random\b/, "Math.random() is forbidden; use deterministic mulberry32 or hash2"]
 ];
 
+function replaceFileSync(tmp, dest) {
+  try {
+    fs.renameSync(tmp, dest);
+  } catch (err) {
+    if (IS_WIN && (err?.code === "EPERM" || err?.code === "EACCES" || err?.code === "EEXIST")) {
+      fs.copyFileSync(tmp, dest);
+      try { fs.unlinkSync(tmp); } catch {}
+    } else {
+      throw err;
+    }
+  }
+}
+
+export function findLocalCliPath(cmd) {
+  const locator = IS_WIN ? "where" : "which";
+  try {
+    const raw = execFileSync(locator, [cmd], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true
+    });
+    const candidates = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (!candidates.length) return "";
+    if (!IS_WIN) return candidates[0];
+    for (const ext of [".exe", ".cmd", ".bat", ".com"]) {
+      const hit = candidates.find(p => p.toLowerCase().endsWith(ext));
+      if (hit) return hit;
+    }
+    return candidates[0];
+  } catch {
+    return "";
+  }
+}
+
 export function detectLocalClis() {
   const found = [];
   for (const cmd of ["claude", "codex", "gemini"]) {
-    try {
-      const p = execFileSync("which", [cmd], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-      if (p) found.push({ id: cmd, path: p });
-    } catch {}
+    const p = findLocalCliPath(cmd);
+    if (p) found.push({ id: cmd, path: p });
   }
   return found;
 }
@@ -55,11 +88,17 @@ export function readAiConfig() {
   if (fs.existsSync(CONFIG_PATH)) {
     try { saved = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")); } catch {}
   }
+  const defaultProvider = saved.provider
+    || (saved.apiKey ? "openai" : (saved.anthropicApiKey ? "anthropic" : (clis[0] ? "cli" : "openai")));
   return {
-    provider: saved.provider || (saved.apiKey ? "openai" : (clis[0] ? "cli" : "openai")),
+    provider: defaultProvider,
     baseUrl: saved.baseUrl || "https://api.openai.com/v1",
     apiKey: saved.apiKey || "",
     model: saved.model || "gpt-4o-mini",
+    anthropicBaseUrl: saved.anthropicBaseUrl || "https://api.anthropic.com",
+    anthropicApiKey: saved.anthropicApiKey || "",
+    anthropicModel: saved.anthropicModel || "claude-sonnet-4-20250514",
+    anthropicVersion: saved.anthropicVersion || "2023-06-01",
     cliTool: saved.cliTool || (clis[0]?.id || "claude"),
     cliModel: saved.cliModel || "sonnet",
     detectedClis: clis
@@ -70,16 +109,20 @@ export function saveAiConfig(patch) {
   fs.mkdirSync(PROJECTS_DIR, { recursive: true });
   const prev = readAiConfig();
   const next = {
-    provider: patch.provider || prev.provider,
-    baseUrl: (patch.baseUrl ?? prev.baseUrl).trim(),
-    apiKey: patch.apiKey !== undefined ? patch.apiKey.trim() : prev.apiKey,
-    model: (patch.model ?? prev.model).trim(),
+    provider: ["cli", "openai", "anthropic"].includes(patch.provider) ? patch.provider : prev.provider,
+    baseUrl: String(patch.baseUrl ?? prev.baseUrl).trim(),
+    apiKey: patch.apiKey !== undefined ? String(patch.apiKey).trim() : prev.apiKey,
+    model: String(patch.model ?? prev.model).trim(),
+    anthropicBaseUrl: String(patch.anthropicBaseUrl ?? prev.anthropicBaseUrl).trim(),
+    anthropicApiKey: patch.anthropicApiKey !== undefined ? String(patch.anthropicApiKey).trim() : prev.anthropicApiKey,
+    anthropicModel: String(patch.anthropicModel ?? prev.anthropicModel).trim(),
+    anthropicVersion: String(patch.anthropicVersion ?? prev.anthropicVersion).trim() || "2023-06-01",
     cliTool: patch.cliTool || prev.cliTool,
     cliModel: patch.cliModel || prev.cliModel || "sonnet"
   };
   const tmp = `${CONFIG_PATH}.tmp.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2), "utf8");
-  fs.renameSync(tmp, CONFIG_PATH);
+  replaceFileSync(tmp, CONFIG_PATH);
   return readAiConfig();
 }
 
@@ -142,7 +185,7 @@ function writeGeneratedManifest(manifest) {
   fs.mkdirSync(GENERATED_DIR, { recursive: true });
   const tmp = `${MANIFEST_PATH}.tmp.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(manifest, null, 2), "utf8");
-  fs.renameSync(tmp, MANIFEST_PATH);
+  replaceFileSync(tmp, MANIFEST_PATH);
 }
 
 export function deleteGeneratedAsset(kind, id) {
@@ -177,7 +220,7 @@ export function staticSafetyCheck(code) {
   let m;
   while ((m = impRx.exec(code)) !== null) {
     const spec = m[1];
-    const base = path.basename(spec);
+    const base = path.posix.basename(spec);
     const validPrefix = spec.startsWith("/sdk/core/") || spec.startsWith("../../sdk/core/") || spec.startsWith("../../core/");
     if (!validPrefix || !ALLOWED_IMPORTS.has(base)) {
       issues.push(`Disallowed import "${spec}". Only /sdk/core/{math,bezier,timeline,ribbon,index-surface}.js are permitted.`);
@@ -189,32 +232,72 @@ export function staticSafetyCheck(code) {
   return { ok: issues.length === 0, issues };
 }
 
-export function runSandboxTest(code, kind, timeoutMs = 2500, customAudio = false) {
+function makeCancelledError() {
+  const err = new Error("已取消生成");
+  err.code = "CANCELLED";
+  err.nonRetryable = true;
+  return err;
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw makeCancelledError();
+}
+
+function sleepAbortable(ms, signal) {
+  if (signal?.aborted) return Promise.reject(makeCancelledError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(makeCancelledError());
+    };
+    const t = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
+}
+
+function linkAbortController(parentSignal, timeoutMs) {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) controller.abort();
+    else parentSignal.addEventListener("abort", onParentAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return {
+    controller,
+    cleanup() {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener?.("abort", onParentAbort);
+    }
+  };
+}
+
+export function runSandboxTest(code, kind, timeoutMs = 2500, customAudio = false, signal = null) {
+  if (signal?.aborted) return Promise.resolve({ ok: false, cancelled: true, error: "已取消生成" });
   return new Promise(resolve => {
     const worker = new Worker(path.join(AI_DIR, "sandbox-worker.mjs"), {
       workerData: { code, kind, sdkCoreDir: SDK_CORE_DIR, customAudio }
     });
     let settled = false;
-    const timer = setTimeout(() => {
+    const finish = result => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener?.("abort", onAbort);
       worker.terminate();
-      resolve({ ok: false, error: `Sandbox execution timed out after ${timeoutMs}ms (possible infinite loop)` });
+      resolve(result);
+    };
+    const onAbort = () => finish({ ok: false, cancelled: true, error: "已取消生成" });
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+    const timer = setTimeout(() => {
+      finish({ ok: false, error: `Sandbox execution timed out after ${timeoutMs}ms (possible infinite loop)` });
     }, timeoutMs);
 
-    worker.on("message", msg => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      worker.terminate();
-      resolve(msg);
-    });
-    worker.on("error", err => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ ok: false, error: err?.message || String(err) });
-    });
+    worker.on("message", msg => finish(msg));
+    worker.on("error", err => finish({ ok: false, error: err?.message || String(err) }));
   });
 }
 
@@ -554,11 +637,13 @@ export default {
 
   const deepAddon = mode === "deep"
     ? `\nDEEP QUALITY MODE DIRECTIVE:
-- Keep internal reasoning concise (under 1000 words) so full token budget goes to clean, complete JS code.
-- Architect a dramatic 3-phase combat animation choreography (Phase 1 anticipation/implosion -> Phase 2 explosive iconic asymmetric silhouette with layered foreground/midground/background volume -> Phase 3 impact shockwave + FBM organic erosion & clean dissolve).
+- Keep internal reasoning focused (under 900 words) so full output budget goes into rich, dramatic, complete JS code.
+- Architect a boss-tier 3-phase combat animation choreography: Phase 1 dramatic anticipation/windup -> Phase 2 unmistakable commanding hero silhouette with foreground/midground/background volume & dynamic motion trail -> Phase 3 impact flash/shockwave/cracks + FBM organic erosion & crisp spark dissolve.
 - Use surf.poly(), surf.quadRibbon(), surf.ring(), and surf.glint() heavily for razor-sharp, gap-free pixel silhouettes instead of crude ovals or 1px lines.
-- Maximize dark-vs-bright contrast: pair lv=1 dark cavities/cores against lv=5..6 hot leading edges, and ALWAYS finish with surf.addDarkRim(2).`
-    : "";
+- Maximize dark-vs-bright contrast: pair lv=1..2 dark cavities/cores against lv=5..6 blazing leading edges, and ALWAYS finish with surf.addDarkRim(2).`
+    : `\nHIGH-CRAFT VISUAL DIRECTIVE:
+- Sculpt unmistakable, recognizable hero anatomy whenever the prompt names a concrete subject (e.g., for a sword/greatsword: tapered double-edged blade + central lv=6 fuller ridge + lv=2 bevel shadow + winged crossguard + hilt + pommel gem + sweeping motion trail + ground impact burst; for a dragon/claw/meteor/array: full sculpted silhouette, NEVER reduce concrete objects to generic circles or thin arcs).
+- Write straightforward, bug-free shading callbacks (NEVER write tricky eroder wrappers that return 0 during active strike phases). Ensure peak frames fill a bold 40-70% of the 128x128 stage with strong lv=1..2 vs lv=5..6 contrast.`;
 
   const sketchBlueprint = formatSketchBlueprint(sketchContext);
   const sketchAudioHint = (customAudio && sketchContext?.curves?.length)
@@ -602,8 +687,9 @@ STRICT RULES:
 6. SELF-INDEXING SECTION ANCHORS (REQUIRED for fast surgical AI edits): Place a concise 1-line anchor comment above every top-level helper function AND every logical visual/audio phase inside draw()/sample()/apply()/decorate()/audioFx():
    \`// @section <id> | <8-20字简略中文描述，说明画什么/什么声音与时间段>\`
    Examples: \`// @section helper:drawArray | 底部旋转法阵（椭圆外环与符文）\`, \`// @section draw:charge | 蓄势阶段（0-0.18s）：暗核坍缩\`, \`// @section audio:impact | 落地重击（钢刃瞬态+胸腔低频）\`. Keep each anchor to ONE short line (no verbose multi-line comments).
-7. Keep id strictly equal to "${uniqueId}".
-8. Follow this exact export skeleton:
+7. CLEAN STRUCTURE: Use clear helper functions and loops rather than repeating boilerplate coordinates (keep total module cleanly under 24KB) so the full effect is visually rich and always finishes inside a single closed \`\`\`js ... \`\`\` block.
+8. Keep id strictly equal to "${uniqueId}".
+9. Follow this exact export skeleton:
 \`\`\`js
 ${spec.skeleton}
 \`\`\``,
@@ -611,52 +697,766 @@ ${spec.skeleton}
   };
 }
 
-async function callOpenAiCompatible(cfg, system, messages, { mode = "fast", maxTokensOverride = null } = {}) {
-  if (!cfg.apiKey) throw new Error("未配置 API Key，请在 AI 设置中填写 API Key 或切换为本机 CLI 通道");
-  const url = `${cfg.baseUrl.replace(/\/+$/, "")}/chat/completions`;
-  const isReasoner = /reasoner|r1|o1|o3/i.test(cfg.model || "");
-  const payload = {
-    model: cfg.model || "gpt-4o-mini",
-    max_tokens: maxTokensOverride || (isReasoner ? 32768 : 8192),
-    messages: [{ role: "system", content: system }, ...messages]
+export function isReasoningModelName(modelName) {
+  return /(?:reasoner|deepseek-flash|deepseek-v3\.2|\br1\b|\bo[134](?:[-_.]|$)|\bgpt-5(?:[-_.]|$)|thinking|qwq|qwen3|glm-z1|glm-4\.[5-9]|gemini-2\.5|gemini-3|claude-(?:3[-.]7|sonnet-4|opus-4)|minimax-m1|doubao-seed)/i.test(
+    String(modelName || "")
+  );
+}
+
+function pickInitialMaxTokens(modelName, mode, maxTokensOverride) {
+  if (maxTokensOverride) return maxTokensOverride;
+  const name = String(modelName || "");
+  if (/deepseek-chat/i.test(name)) return 8192;
+  if (isReasoningModelName(name)) return mode === "deep" ? 32768 : 16384;
+  return mode === "deep" ? 16384 : 8192;
+}
+
+export function normalizeChatCompletionsUrl(baseUrl) {
+  const clean = String(baseUrl || "https://api.openai.com/v1").trim().replace(/\/+$/, "");
+  return /\/chat\/completions$/i.test(clean) ? clean : `${clean}/chat/completions`;
+}
+
+export function spliceContinuation(prev, next) {
+  let tail = String(next || "");
+  if (!tail) return prev;
+  // If `prev` already has an unclosed opening code fence and model re-opened ```js, strip the duplicate fence
+  const fenceCount = (prev.match(/```/g) || []).length;
+  if (fenceCount % 2 === 1) {
+    tail = tail.replace(/^\s*```(?:js|javascript|mjs|json)?\s*\r?\n/i, "");
+  }
+  const maxOverlap = Math.min(200, prev.length, tail.length);
+  for (let k = maxOverlap; k >= 12; k--) {
+    if (prev.endsWith(tail.slice(0, k))) {
+      return prev + tail.slice(k);
+    }
+  }
+  return prev + tail;
+}
+
+async function readOpenAiStreamOrJson(res, { idleTimeoutMs = 90000, controller, onProgress } = {}) {
+  const ct = String(res.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("application/json")) {
+    const data = await res.json().catch(() => ({}));
+    if (data?.error?.message) throw new Error(data.error.message);
+    const choice = data?.choices?.[0];
+    const msg = choice?.message || {};
+    return {
+      content: typeof msg.content === "string" ? msg.content : "",
+      reasoningLen: String(msg.reasoning_content || msg.reasoning || "").length,
+      finishReason: choice?.finish_reason || null
+    };
+  }
+
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const text = await res.text();
+    const data = JSON.parse(text);
+    const choice = data?.choices?.[0];
+    return {
+      content: typeof choice?.message?.content === "string" ? choice.message.content : "",
+      reasoningLen: String(choice?.message?.reasoning_content || "").length,
+      finishReason: choice?.finish_reason || null
+    };
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buf = "";
+  let rawAll = "";
+  let sawDataLine = false;
+  let content = "";
+  let reasoningLen = 0;
+  let finishReason = null;
+  let idleTimedOut = false;
+  let idleTimer = null;
+  let lastEmitMs = 0;
+
+  const emitStreamProgress = (force = false) => {
+    if (typeof onProgress !== "function") return;
+    const now = Date.now();
+    if (!force && now - lastEmitMs < 260) return;
+    lastEmitMs = now;
+    if (content.length > 0) {
+      onProgress({ stage: "streaming", chars: content.length, reasoningChars: reasoningLen });
+    } else if (reasoningLen > 0) {
+      onProgress({ stage: "thinking", chars: reasoningLen });
+    }
   };
-  if (!isReasoner) payload.temperature = 0.4;
-  let res = null;
-  let lastNetErr = null;
-  for (let netTry = 1; netTry <= 3; netTry++) {
+
+  const resetIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idleTimedOut = true;
+      try { controller?.abort(); } catch {}
+    }, idleTimeoutMs);
+  };
+  resetIdle();
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      resetIdle();
+      const chunk = decoder.decode(value, { stream: true });
+      buf += chunk;
+      if (!sawDataLine && rawAll.length < 262144) rawAll += chunk;
+
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith(":")) continue;
+        if (!trimmed.startsWith("data:")) continue;
+        sawDataLine = true;
+        const payload = trimmed.slice(5).trim();
+        if (!payload) continue;
+        if (payload === "[DONE]") {
+          clearTimeout(idleTimer);
+          try { reader.cancel(); } catch {}
+          return { content, reasoningLen, finishReason };
+        }
+        let parsed = null;
+        try { parsed = JSON.parse(payload); } catch { continue; }
+        if (parsed?.error?.message) {
+          throw new Error(parsed.error.message);
+        }
+        const choice = parsed?.choices?.[0];
+        if (!choice) continue;
+        const delta = choice.delta || {};
+        if (typeof delta.content === "string") content += delta.content;
+        else if (!content && typeof choice.message?.content === "string") content = choice.message.content;
+        const rChunk = delta.reasoning_content || delta.reasoning;
+        if (typeof rChunk === "string") reasoningLen += rChunk.length;
+        if (choice.finish_reason) finishReason = choice.finish_reason;
+        emitStreamProgress(false);
+      }
+    }
+    const tail = decoder.decode();
+    if (tail) buf += tail;
+    if (buf.trim().startsWith("data:")) {
+      const payload = buf.trim().slice(5).trim();
+      if (payload && payload !== "[DONE]") {
+        try {
+          const parsed = JSON.parse(payload);
+          const choice = parsed?.choices?.[0];
+          if (typeof choice?.delta?.content === "string") content += choice.delta.content;
+          if (choice?.finish_reason) finishReason = choice.finish_reason;
+        } catch {}
+      }
+    }
+    // Fallback: proxy returned JSON with non-JSON Content-Type
+    if (!sawDataLine && rawAll.trim().startsWith("{")) {
+      try {
+        const data = JSON.parse(rawAll);
+        if (data?.error?.message) throw new Error(data.error.message);
+        const choice = data?.choices?.[0];
+        return {
+          content: typeof choice?.message?.content === "string" ? choice.message.content : "",
+          reasoningLen: String(choice?.message?.reasoning_content || "").length,
+          finishReason: choice?.finish_reason || null
+        };
+      } catch (e) {
+        if (e?.message && !/JSON/i.test(e.message)) throw e;
+      }
+    }
+    return { content, reasoningLen, finishReason };
+  } catch (err) {
+    if (idleTimedOut) {
+      const e = new Error(`上游模型响应空闲超时 (${Math.round(idleTimeoutMs / 1000)}s 无数据回传)`);
+      e.code = "STREAM_IDLE_TIMEOUT";
+      throw e;
+    }
+    throw err;
+  } finally {
+    clearTimeout(idleTimer);
+  }
+}
+
+async function singleOpenAiChatTurn(
+  cfg,
+  system,
+  messages,
+  { mode = "fast", maxTokensOverride = null, timeoutMs = 240000, maxNetTries = 3, onProgress, signal = null } = {}
+) {
+  throwIfAborted(signal);
+  const apiKey = String(cfg.apiKey || "").trim().replace(/^Bearer\s+/i, "");
+  if (!apiKey) {
+    const err = new Error("未配置 OpenAI 兼容 API Key，请在 AI 配置中填写后重试");
+    err.nonRetryable = true;
+    throw err;
+  }
+  const url = normalizeChatCompletionsUrl(cfg.baseUrl);
+  const model = String(cfg.model || "gpt-4o-mini").trim();
+  const isReasoner = isReasoningModelName(model);
+
+  // Vendor-specific fast-mode thinking controls (~2-4x faster; auto-dropped cleanly if gateway returns HTTP 400)
+  const disableThinkingObj = mode === "fast" && (
+    ((/deepseek\.com/i.test(url) || /deepseek-flash|deepseek-v3/i.test(model)) && !/reasoner/i.test(model))
+    || (/bigmodel\.cn/i.test(url) && /glm-4\.[5-9]/i.test(model))
+    || /glm-4\.[5-9]/i.test(model)
+  );
+  const disableQwenThinking = mode === "fast" && /\bqwen3/i.test(model);
+  const useLowReasoningEffort = mode === "fast" && !disableThinkingObj && !disableQwenThinking
+    && /\b(?:o[34](?:[-_.]|$)|gpt-5(?:[-_.]|$)|gemini-2\.5|gemini-3)/i.test(model);
+
+  let useStream = true;
+  let tokenField = /\b(?:o[134](?:[-_.]|$)|gpt-5(?:[-_.]|$))/i.test(model) ? "max_completion_tokens" : "max_tokens";
+  let tokenLimit = pickInitialMaxTokens(model, mode, maxTokensOverride);
+  let includeTemp = !isReasoner || disableThinkingObj || disableQwenThinking;
+  let thinkingOpt = disableThinkingObj ? { type: "disabled" } : null;
+  let enableThinkingOpt = disableQwenThinking ? false : null;
+  let reasoningEffortOpt = useLowReasoningEffort ? "low" : null;
+  let adaptCount = 0;
+
+  let lastErr = null;
+  for (let netTry = 1; netTry <= maxNetTries; netTry++) {
+    throwIfAborted(signal);
+    const payload = {
+      model,
+      stream: useStream,
+      messages: [{ role: "system", content: system }, ...messages]
+    };
+    if (tokenLimit && tokenField) payload[tokenField] = tokenLimit;
+    if (includeTemp) payload.temperature = 0.4;
+    if (thinkingOpt) payload.thinking = thinkingOpt;
+    if (enableThinkingOpt !== null) payload.enable_thinking = enableThinkingOpt;
+    if (reasoningEffortOpt) payload.reasoning_effort = reasoningEffortOpt;
+
+    const linked = linkAbortController(signal, timeoutMs);
+
     try {
-      res = await fetch(url, {
+      const res = await fetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${cfg.apiKey}`
+          Accept: useStream ? "text/event-stream, application/json" : "application/json",
+          Authorization: `Bearer ${apiKey}`
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: linked.controller.signal
       });
-      lastNetErr = null;
-      break;
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        let apiMsg = "";
+        try {
+          const parsed = JSON.parse(errBody);
+          apiMsg = parsed?.error?.message || parsed?.message || "";
+        } catch {
+          apiMsg = errBody.slice(0, 240).trim();
+        }
+        const status = res.status;
+
+        // Auto-negotiate HTTP 400 parameter quirks (max_completion_tokens / max_tokens cap / temperature / thinking / stream)
+        if (status === 400 && adaptCount < 4) {
+          let adapted = false;
+          if (/max_completion_tokens/i.test(apiMsg) && tokenField === "max_tokens") {
+            tokenField = "max_completion_tokens";
+            adapted = true;
+          } else if (/(?:max_tokens|max_completion_tokens)/i.test(apiMsg) && tokenLimit) {
+            const capMatch = apiMsg.match(/(?:<=|maximum(?:\s+allowed)?(?:\s+is)?|at most|must be less than or equal to|range[^0-9]*\d+\s*,\s*|limit[^0-9]*)\s*(\d{3,6})/i);
+            const parsedCap = capMatch ? Number(capMatch[1]) : 0;
+            if (parsedCap >= 1024 && parsedCap < tokenLimit) {
+              tokenLimit = parsedCap;
+            } else {
+              tokenLimit = null; // Omit max_tokens so provider uses its native ceiling
+            }
+            adapted = true;
+          }
+          if (/temperature/i.test(apiMsg) && includeTemp) {
+            includeTemp = false;
+            adapted = true;
+          }
+          if (/enable_thinking/i.test(apiMsg) && enableThinkingOpt !== null) {
+            enableThinkingOpt = null;
+            adapted = true;
+          }
+          if (/reasoning_effort/i.test(apiMsg) && reasoningEffortOpt) {
+            reasoningEffortOpt = null;
+            adapted = true;
+          }
+          if (/thinking/i.test(apiMsg) && thinkingOpt) {
+            thinkingOpt = null;
+            adapted = true;
+          }
+          if (/\bstream\b/i.test(apiMsg) && useStream) {
+            useStream = false;
+            adapted = true;
+          }
+          if (adapted) {
+            adaptCount++;
+            netTry--; // Parameter adaptation does not consume network retry budget
+            continue;
+          }
+        }
+
+        // Non-retryable client/auth errors fail fast with clear diagnostics
+        if (status === 401 || status === 403) {
+          const err = new Error(`API 鉴权失败 (HTTP ${status}): ${apiMsg || "请检查 API Key 是否有效"}`);
+          err.nonRetryable = true;
+          throw err;
+        }
+        if (status === 402) {
+          const err = new Error(`API 余额不足 (HTTP 402): ${apiMsg || "请检查账户额度"}`);
+          err.nonRetryable = true;
+          throw err;
+        }
+        if (status === 404) {
+          const err = new Error(`API 地址或模型不存在 (HTTP 404): ${apiMsg || url}`);
+          err.nonRetryable = true;
+          throw err;
+        }
+        if (status === 400) {
+          const err = new Error(`API 请求参数被拒绝 (HTTP 400): ${apiMsg || "请检查模型名称与 Base URL"}`);
+          err.nonRetryable = true;
+          throw err;
+        }
+
+        // Transient rate-limit / gateway / upstream errors -> retry with backoff
+        const retryableStatus = status === 408 || status === 429 || (status >= 500 && status <= 599);
+        const err = new Error(apiMsg ? `HTTP ${status}: ${apiMsg}` : `HTTP ${status}`);
+        if (!retryableStatus) err.nonRetryable = true;
+        throw err;
+      }
+
+      return await readOpenAiStreamOrJson(res, { idleTimeoutMs: Math.min(90000, timeoutMs), controller: linked.controller, onProgress });
     } catch (err) {
-      lastNetErr = err;
-      if (netTry < 3) await new Promise(r => setTimeout(r, 600 * netTry));
+      if (signal?.aborted) throw makeCancelledError();
+      if (err?.nonRetryable) throw err;
+      const isAbort = err?.name === "AbortError" && err?.code !== "STREAM_IDLE_TIMEOUT";
+      const code = err?.cause?.code || err?.code || "";
+      lastErr = isAbort
+        ? new Error(`上游 API 响应超时 (${Math.round(timeoutMs / 1000)}s)`)
+        : new Error(`网络/流式连接中断 (${code || err?.message || "fetch failed"})`);
+      if (netTry < maxNetTries) {
+        const delay = 800 * netTry + Math.floor(Math.random() * 400);
+        await sleepAbortable(delay, signal);
+        continue;
+      }
+      throw new Error(
+        maxNetTries > 1
+          ? `${lastErr.message}，已自动重试 ${maxNetTries} 次，请检查网络或中转网关稳定性`
+          : lastErr.message
+      );
+    } finally {
+      linked.cleanup();
     }
   }
-  if (lastNetErr || !res) {
-    throw new Error(`网络请求失败 (${lastNetErr?.cause?.code || lastNetErr?.message || "fetch failed"})，请重试`);
-  }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
-  const choice = data?.choices?.[0];
-  const content = choice?.message?.content;
-  if (!content) {
-    if (choice?.finish_reason === "length") {
-      throw new Error("思考过程耗尽了输出额度，正在切换重试");
+  throw lastErr || new Error("网络请求失败，请重试");
+}
+
+async function callOpenAiCompatible(
+  cfg,
+  system,
+  messages,
+  { mode = "fast", maxTokensOverride = null, allowContinue = true, onProgress, signal = null } = {}
+) {
+  const workingMsgs = [...messages];
+  let accumulated = "";
+  let finishReason = null;
+  let reasoningLen = 0;
+  const maxContinues = allowContinue ? 2 : 0;
+
+  for (let cont = 0; cont <= maxContinues; cont++) {
+    throwIfAborted(signal);
+    if (cont > 0) onProgress?.({ stage: "continue", round: cont });
+    const turn = await singleOpenAiChatTurn(cfg, system, workingMsgs, { mode, maxTokensOverride, onProgress, signal });
+    reasoningLen += turn.reasoningLen || 0;
+    finishReason = turn.finishReason;
+
+    if (cont === 0) {
+      accumulated = turn.content || "";
+    } else if (turn.content) {
+      accumulated = spliceContinuation(accumulated, turn.content);
     }
-    throw new Error("模型返回为空");
+
+    if (finishReason !== "length") break;
+
+    // Truncated BEFORE emitting any visible content -> thinking consumed the entire token cap
+    if (!accumulated.trim()) {
+      const err = new Error("模型思考过程耗尽了输出额度（未输出代码），正在切换精简提示重试");
+      err.code = "REASONING_EXHAUSTED";
+      throw err;
+    }
+
+    // Already got partial code -> automatically ask model to continue from exact cutoff
+    if (cont < maxContinues) {
+      workingMsgs.push(
+        { role: "assistant", content: accumulated },
+        {
+          role: "user",
+          content:
+            "Your previous response was cut off by max_tokens. Continue IMMEDIATELY from the exact last character without repeating any already-written code, finish the remaining lines concisely, and close the ``` code fence."
+        }
+      );
+    }
   }
-  if (choice?.finish_reason === "length") {
-    throw new Error("模型输出超过长度被截断");
+
+  if (!accumulated.trim()) {
+    const err = new Error(reasoningLen > 0 ? "模型仅输出了思考过程而未返回代码" : "模型返回为空");
+    err.code = reasoningLen > 0 ? "REASONING_EXHAUSTED" : "EMPTY_OUTPUT";
+    throw err;
   }
-  return content;
+  if (finishReason === "length") {
+    const err = new Error("模型输出超过长度（自动续写 2 次后仍未收尾）");
+    err.code = "TRUNCATED";
+    throw err;
+  }
+  return accumulated;
+}
+
+export function normalizeAnthropicMessagesUrl(baseUrl) {
+  const clean = String(baseUrl || "https://api.anthropic.com").trim().replace(/\/+$/, "");
+  if (/\/messages$/i.test(clean)) return clean;
+  if (/\/v1$/i.test(clean)) return `${clean}/messages`;
+  return `${clean}/v1/messages`;
+}
+
+function extractAnthropicTextBlocks(contentArr) {
+  if (!Array.isArray(contentArr)) return { content: typeof contentArr === "string" ? contentArr : "", reasoningLen: 0 };
+  let content = "";
+  let reasoningLen = 0;
+  for (const blk of contentArr) {
+    if (!blk || typeof blk !== "object") continue;
+    if (blk.type === "text" && typeof blk.text === "string") content += blk.text;
+    else if (blk.type === "thinking" && typeof blk.thinking === "string") reasoningLen += blk.thinking.length;
+  }
+  return { content, reasoningLen };
+}
+
+async function readAnthropicStreamOrJson(res, { idleTimeoutMs = 90000, controller, onProgress } = {}) {
+  const ct = String(res.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("application/json")) {
+    const data = await res.json().catch(() => ({}));
+    if (data?.error?.message) throw new Error(data.error.message);
+    const { content, reasoningLen } = extractAnthropicTextBlocks(data?.content);
+    return { content, reasoningLen, stopReason: data?.stop_reason || null, model: data?.model || "" };
+  }
+
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const data = JSON.parse(await res.text());
+    if (data?.error?.message) throw new Error(data.error.message);
+    const { content, reasoningLen } = extractAnthropicTextBlocks(data?.content);
+    return { content, reasoningLen, stopReason: data?.stop_reason || null, model: data?.model || "" };
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buf = "";
+  let rawAll = "";
+  let sawDataLine = false;
+  let content = "";
+  let reasoningLen = 0;
+  let stopReason = null;
+  let respModel = "";
+  let idleTimedOut = false;
+  let idleTimer = null;
+  let lastEmitMs = 0;
+
+  const emitStreamProgress = () => {
+    if (typeof onProgress !== "function") return;
+    const now = Date.now();
+    if (now - lastEmitMs < 260) return;
+    lastEmitMs = now;
+    if (content.length > 0) {
+      onProgress({ stage: "streaming", chars: content.length, reasoningChars: reasoningLen });
+    } else if (reasoningLen > 0) {
+      onProgress({ stage: "thinking", chars: reasoningLen });
+    }
+  };
+
+  const resetIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idleTimedOut = true;
+      try { controller?.abort(); } catch {}
+    }, idleTimeoutMs);
+  };
+  resetIdle();
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      resetIdle();
+      const chunk = decoder.decode(value, { stream: true });
+      buf += chunk;
+      if (!sawDataLine && rawAll.length < 262144) rawAll += chunk;
+
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith(":") || trimmed.startsWith("event:")) continue;
+        if (!trimmed.startsWith("data:")) continue;
+        sawDataLine = true;
+        const payload = trimmed.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        let ev = null;
+        try { ev = JSON.parse(payload); } catch { continue; }
+        if (ev?.type === "error" || ev?.error?.message) {
+          throw new Error(ev?.error?.message || ev?.message || "Anthropic SSE stream error");
+        }
+        if (ev?.type === "message_start" && ev?.message?.model) {
+          respModel = ev.message.model;
+        } else if (ev?.type === "content_block_delta") {
+          const d = ev.delta || {};
+          if (d.type === "text_delta" && typeof d.text === "string") content += d.text;
+          else if (d.type === "thinking_delta" && typeof d.thinking === "string") reasoningLen += d.thinking.length;
+          emitStreamProgress();
+        } else if (ev?.type === "content_block_start" && ev?.content_block?.type === "text" && ev.content_block.text) {
+          content += ev.content_block.text;
+          emitStreamProgress();
+        } else if (ev?.type === "message_delta") {
+          if (ev?.delta?.stop_reason) stopReason = ev.delta.stop_reason;
+        } else if (ev?.type === "message_stop") {
+          clearTimeout(idleTimer);
+          try { reader.cancel(); } catch {}
+          return { content, reasoningLen, stopReason, model: respModel };
+        }
+      }
+    }
+    if (!sawDataLine && rawAll.trim().startsWith("{")) {
+      try {
+        const data = JSON.parse(rawAll);
+        if (data?.error?.message) throw new Error(data.error.message);
+        const extracted = extractAnthropicTextBlocks(data?.content);
+        return {
+          content: extracted.content,
+          reasoningLen: extracted.reasoningLen,
+          stopReason: data?.stop_reason || null,
+          model: data?.model || ""
+        };
+      } catch (e) {
+        if (e?.message && !/JSON/i.test(e.message)) throw e;
+      }
+    }
+    return { content, reasoningLen, stopReason, model: respModel };
+  } catch (err) {
+    if (idleTimedOut) {
+      const e = new Error(`Anthropic 兼容 API 响应空闲超时 (${Math.round(idleTimeoutMs / 1000)}s 无数据回传)`);
+      e.code = "STREAM_IDLE_TIMEOUT";
+      throw e;
+    }
+    throw err;
+  } finally {
+    clearTimeout(idleTimer);
+  }
+}
+
+async function singleAnthropicTurn(
+  cfg,
+  system,
+  messages,
+  { mode = "fast", maxTokensOverride = null, timeoutMs = 240000, maxNetTries = 3, onProgress, signal = null } = {}
+) {
+  throwIfAborted(signal);
+  const apiKey = String(cfg.anthropicApiKey || "").trim().replace(/^Bearer\s+/i, "");
+  if (!apiKey) {
+    const err = new Error("未配置 Anthropic 兼容 API Key，请在 AI 配置中填写后重试");
+    err.nonRetryable = true;
+    throw err;
+  }
+  const url = normalizeAnthropicMessagesUrl(cfg.anthropicBaseUrl);
+  const model = String(cfg.anthropicModel || "claude-sonnet-4-20250514").trim();
+  const version = String(cfg.anthropicVersion || "2023-06-01").trim() || "2023-06-01";
+
+  // Anthropic messages must start with user and avoid consecutive same-role messages
+  const cleanMsgs = [];
+  for (const m of messages) {
+    const role = m.role === "assistant" ? "assistant" : "user";
+    const text = String(m.content || "");
+    if (cleanMsgs.length && cleanMsgs[cleanMsgs.length - 1].role === role) {
+      cleanMsgs[cleanMsgs.length - 1].content += `\n\n${text}`;
+    } else {
+      cleanMsgs.push({ role, content: text });
+    }
+  }
+
+  let useStream = true;
+  let tokenLimit = maxTokensOverride || (mode === "deep" ? 16384 : 8192);
+  let includeTemp = !isReasoningModelName(model);
+  let useBearerHeader = false;
+  let adaptCount = 0;
+
+  let lastErr = null;
+  for (let netTry = 1; netTry <= maxNetTries; netTry++) {
+    const payload = {
+      model,
+      max_tokens: tokenLimit,
+      stream: useStream,
+      ...(system ? { system } : {}),
+      messages: cleanMsgs
+    };
+    if (includeTemp) payload.temperature = 0.4;
+
+    const headers = {
+      "Content-Type": "application/json",
+      Accept: useStream ? "text/event-stream, application/json" : "application/json",
+      "anthropic-version": version,
+      "x-api-key": apiKey
+    };
+    if (useBearerHeader) headers.Authorization = `Bearer ${apiKey}`;
+
+    const linked = linkAbortController(signal, timeoutMs);
+
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: linked.controller.signal
+      });
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        let apiMsg = "";
+        try {
+          const parsed = JSON.parse(errBody);
+          apiMsg = parsed?.error?.message || parsed?.message || "";
+        } catch {
+          apiMsg = errBody.slice(0, 240).trim();
+        }
+        const status = res.status;
+
+        // Some third-party Anthropic-compatible gateways expect Authorization: Bearer alongside x-api-key
+        if ((status === 401 || status === 403) && !useBearerHeader && /bearer|authorization/i.test(apiMsg)) {
+          useBearerHeader = true;
+          netTry--;
+          continue;
+        }
+
+        if (status === 400 && adaptCount < 3) {
+          let adapted = false;
+          if (/max_tokens/i.test(apiMsg) && tokenLimit > 4096) {
+            const capMatch = apiMsg.match(/(?:<=|maximum(?:\s+allowed)?(?:\s+is)?|at most|must be less than or equal to|range[^0-9]*\d+\s*,\s*|limit[^0-9]*)\s*(\d{3,6})/i);
+            const parsedCap = capMatch ? Number(capMatch[1]) : 0;
+            tokenLimit = parsedCap >= 1024 && parsedCap < tokenLimit ? parsedCap : 8192;
+            adapted = true;
+          }
+          if (/temperature/i.test(apiMsg) && includeTemp) {
+            includeTemp = false;
+            adapted = true;
+          }
+          if (/\bstream\b/i.test(apiMsg) && useStream) {
+            useStream = false;
+            adapted = true;
+          }
+          if (adapted) {
+            adaptCount++;
+            netTry--;
+            continue;
+          }
+        }
+
+        if (status === 401 || status === 403) {
+          const err = new Error(`Anthropic API 鉴权失败 (HTTP ${status}): ${apiMsg || "请检查 API Key 是否有效"}`);
+          err.nonRetryable = true;
+          throw err;
+        }
+        if (status === 402) {
+          const err = new Error(`Anthropic API 余额不足 (HTTP 402): ${apiMsg || "请检查账户额度"}`);
+          err.nonRetryable = true;
+          throw err;
+        }
+        if (status === 404) {
+          const err = new Error(`Anthropic 接口或模型不存在 (HTTP 404): ${apiMsg || url}`);
+          err.nonRetryable = true;
+          throw err;
+        }
+        if (status === 400) {
+          const err = new Error(`Anthropic 请求参数被拒绝 (HTTP 400): ${apiMsg || "请检查模型名称与 Base URL"}`);
+          err.nonRetryable = true;
+          throw err;
+        }
+
+        const retryableStatus = status === 408 || status === 429 || status === 529 || (status >= 500 && status <= 599);
+        const err = new Error(apiMsg ? `HTTP ${status}: ${apiMsg}` : `HTTP ${status}`);
+        if (!retryableStatus) err.nonRetryable = true;
+        throw err;
+      }
+
+      return await readAnthropicStreamOrJson(res, { idleTimeoutMs: Math.min(90000, timeoutMs), controller: linked.controller, onProgress });
+    } catch (err) {
+      if (signal?.aborted) throw makeCancelledError();
+      if (err?.nonRetryable) throw err;
+      const isAbort = err?.name === "AbortError" && err?.code !== "STREAM_IDLE_TIMEOUT";
+      const code = err?.cause?.code || err?.code || "";
+      lastErr = isAbort
+        ? new Error(`Anthropic API 响应超时 (${Math.round(timeoutMs / 1000)}s)`)
+        : new Error(`网络/流式连接中断 (${code || err?.message || "fetch failed"})`);
+      if (netTry < maxNetTries) {
+        const delay = 800 * netTry + Math.floor(Math.random() * 400);
+        await sleepAbortable(delay, signal);
+        continue;
+      }
+      throw new Error(
+        maxNetTries > 1
+          ? `${lastErr.message}，已自动重试 ${maxNetTries} 次，请检查网络或中转网关稳定性`
+          : lastErr.message
+      );
+    } finally {
+      linked.cleanup();
+    }
+  }
+  throw lastErr || new Error("Anthropic 网络请求失败，请重试");
+}
+
+async function callAnthropicCompatible(
+  cfg,
+  system,
+  messages,
+  { mode = "fast", maxTokensOverride = null, allowContinue = true, onProgress, signal = null } = {}
+) {
+  const workingMsgs = [...messages];
+  let accumulated = "";
+  let stopReason = null;
+  let reasoningLen = 0;
+  const maxContinues = allowContinue ? 2 : 0;
+
+  for (let cont = 0; cont <= maxContinues; cont++) {
+    throwIfAborted(signal);
+    if (cont > 0) onProgress?.({ stage: "continue", round: cont });
+    const turn = await singleAnthropicTurn(cfg, system, workingMsgs, { mode, maxTokensOverride, onProgress, signal });
+    reasoningLen += turn.reasoningLen || 0;
+    stopReason = turn.stopReason;
+
+    if (cont === 0) {
+      accumulated = turn.content || "";
+    } else if (turn.content) {
+      accumulated = spliceContinuation(accumulated, turn.content);
+    }
+
+    if (stopReason !== "max_tokens") break;
+
+    if (!accumulated.trim()) {
+      const err = new Error("模型思考过程耗尽了输出额度（未输出代码），正在切换精简提示重试");
+      err.code = "REASONING_EXHAUSTED";
+      throw err;
+    }
+
+    if (cont < maxContinues) {
+      workingMsgs.push(
+        { role: "assistant", content: accumulated },
+        {
+          role: "user",
+          content:
+            "Your previous response was cut off by max_tokens. Continue IMMEDIATELY from the exact last character without repeating any already-written code, finish the remaining lines concisely, and close the ``` code fence."
+        }
+      );
+    }
+  }
+
+  if (!accumulated.trim()) {
+    const err = new Error(reasoningLen > 0 ? "模型仅输出了思考过程而未返回代码" : "模型返回为空");
+    err.code = reasoningLen > 0 ? "REASONING_EXHAUSTED" : "EMPTY_OUTPUT";
+    throw err;
+  }
+  if (stopReason === "max_tokens") {
+    const err = new Error("模型输出超过长度（自动续写 2 次后仍未收尾）");
+    err.code = "TRUNCATED";
+    throw err;
+  }
+  return accumulated;
 }
 
 function readClaudeDirectFastChannel(mode = "fast") {
@@ -677,18 +1477,20 @@ function readClaudeDirectFastChannel(mode = "fast") {
   }
 }
 
-async function callLocalCli(cfg, system, messages, { mode = "fast" } = {}) {
+async function callLocalCli(cfg, system, messages, { mode = "fast", timeoutMs = 150000, onProgress, signal = null } = {}) {
+  throwIfAborted(signal);
   const cli = cfg.cliTool || "claude";
   // Fast/Deep direct HTTP path when local Claude CLI is backed by DeepSeek
   if (cli === "claude" && cfg.cliModel !== "default") {
     const direct = readClaudeDirectFastChannel(mode);
     if (direct) {
       try {
-        return await callOpenAiCompatible(direct, system, messages, { mode });
+        return await callOpenAiCompatible(direct, system, messages, { mode, onProgress, signal });
       } catch (err) {
+        if (err?.code === "CANCELLED" || signal?.aborted) throw err;
         // If deep reasoner exhausts reasoning budget and returns empty content, gracefully fallback to deepseek-chat with deep prompt
         if (mode === "deep" && /额度|为空|截断/.test(err.message)) {
-          return callOpenAiCompatible({ ...direct, model: "deepseek-chat" }, system, messages, { mode });
+          return callOpenAiCompatible({ ...direct, model: "deepseek-chat" }, system, messages, { mode, onProgress, signal });
         }
         throw err;
       }
@@ -701,36 +1503,88 @@ async function callLocalCli(cfg, system, messages, { mode = "fast" } = {}) {
   ].join("\n\n");
 
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(makeCancelledError()); return; }
+    const resolvedBin = findLocalCliPath(cli) || cli;
+    const needsWinShell = IS_WIN && !/\.(exe|com)$/i.test(resolvedBin);
+    const spawnCmd = needsWinShell ? cli : resolvedBin;
+    const useStdin = cli === "claude" || cli === "codex" || (cli === "gemini" && IS_WIN);
+    const safeModel = cfg.cliModel && cfg.cliModel !== "default" ? String(cfg.cliModel).trim() : "";
     const args = cli === "claude"
       ? [
           "-p",
           "--output-format", "text",
-          "--tools", "",
+          "--tools", needsWinShell ? '""' : "",
           "--strict-mcp-config",
           "--no-session-persistence",
           "--disable-slash-commands",
           "--effort", mode === "deep" ? "high" : "low",
-          ...(cfg.cliModel && cfg.cliModel !== "default" ? ["--model", cfg.cliModel] : [])
+          ...(safeModel ? ["--model", safeModel] : [])
         ]
-      : (cli === "codex" ? ["exec", "-"] : ["-p", combined]);
-    const child = spawn(cli, args, { stdio: ["pipe", "pipe", "pipe"] });
+      : (cli === "codex"
+          ? ["exec", "-"]
+          : (useStdin ? ["-p", needsWinShell ? '""' : ""] : ["-p", combined]));
+    const child = spawn(spawnCmd, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      shell: needsWinShell,
+      windowsHide: true
+    });
     let stdout = "", stderr = "";
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(new Error(`本机 ${cli} CLI 调用超时 (150s)`));
-    }, 150000);
-
-    child.stdout.on("data", d => { stdout += d.toString("utf8"); });
-    child.stderr.on("data", d => { stderr += d.toString("utf8"); });
-    child.on("error", err => { clearTimeout(timer); reject(new Error(`启动 ${cli} 失败: ${err.message}`)); });
-    child.on("close", code => {
+    let settled = false;
+    const killChild = () => {
+      if (IS_WIN && child.pid) {
+        try { spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }); } catch {}
+        try { child.kill(); } catch {}
+      } else {
+        try { child.kill("SIGKILL"); } catch {}
+      }
+    };
+    const cleanup = () => {
       clearTimeout(timer);
+      signal?.removeEventListener?.("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      killChild();
+      reject(makeCancelledError());
+    };
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      killChild();
+      reject(new Error(`本机 ${cli} CLI 调用超时 (${Math.round(timeoutMs / 1000)}s)`));
+    }, timeoutMs);
+
+    let lastCliEmit = 0;
+    child.stdout.on("data", d => {
+      stdout += d.toString("utf8");
+      const now = Date.now();
+      if (typeof onProgress === "function" && now - lastCliEmit >= 300) {
+        lastCliEmit = now;
+        onProgress({ stage: "streaming", chars: stdout.length });
+      }
+    });
+    child.stderr.on("data", d => { stderr += d.toString("utf8"); });
+    child.on("error", err => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(`启动 ${cli} 失败: ${err.message}`));
+    });
+    child.on("close", code => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       const out = stdout.trim();
       if (code !== 0) reject(new Error(`${cli} 退出码 ${code}: ${stderr.trim() || out}`));
       else if (!out) reject(new Error(`${cli} 返回为空（请确认服务具备网络权限且 ${cli} 已登录）`));
       else resolve(out);
     });
-    if (cli === "claude" || cli === "codex") {
+    if (useStdin) {
       child.stdin.write(combined, "utf8");
       child.stdin.end();
     }
@@ -739,10 +1593,108 @@ async function callLocalCli(cfg, system, messages, { mode = "fast" } = {}) {
 
 async function invokeModel(cfg, system, messages, opts = {}) {
   if (cfg.provider === "cli") return callLocalCli(cfg, system, messages, opts);
+  if (cfg.provider === "anthropic") return callAnthropicCompatible(cfg, system, messages, opts);
   return callOpenAiCompatible(cfg, system, messages, opts);
 }
 
-async function locateEditSections(cfg, sections, userPrompt, { customAudio = false } = {}) {
+/**
+ * Live end-to-end connectivity probe for CLI / OpenAI-compatible / Anthropic-compatible channels.
+ * Accepts unsaved form drafts (falls back to saved API key when key input is omitted or masked).
+ */
+export async function testAiConnection(draftPatch = {}) {
+  const saved = readAiConfig();
+  const cleanDraft = { ...(draftPatch || {}) };
+  if (!cleanDraft.apiKey || cleanDraft.apiKey === "••••••••") delete cleanDraft.apiKey;
+  if (!cleanDraft.anthropicApiKey || cleanDraft.anthropicApiKey === "••••••••") delete cleanDraft.anthropicApiKey;
+
+  const cfg = {
+    ...saved,
+    ...cleanDraft,
+    provider: ["cli", "openai", "anthropic"].includes(cleanDraft.provider) ? cleanDraft.provider : saved.provider
+  };
+
+  const t0 = Date.now();
+  const probeSystem = "You are a connectivity probe. Reply with OK only.";
+  const probeMessages = [{ role: "user", content: "Ping. Reply OK." }];
+
+  try {
+    if (cfg.provider === "openai") {
+      const endpoint = normalizeChatCompletionsUrl(cfg.baseUrl);
+      const turn = await singleOpenAiChatTurn(cfg, probeSystem, probeMessages, {
+        mode: "fast",
+        maxTokensOverride: 64,
+        timeoutMs: 25000,
+        maxNetTries: 1
+      });
+      const reply = (turn.content || "").trim().slice(0, 80) || "(已连接)";
+      return {
+        ok: true,
+        provider: "openai",
+        model: cfg.model,
+        endpoint,
+        latencyMs: Date.now() - t0,
+        reply
+      };
+    }
+
+    if (cfg.provider === "anthropic") {
+      const endpoint = normalizeAnthropicMessagesUrl(cfg.anthropicBaseUrl);
+      const turn = await singleAnthropicTurn(cfg, probeSystem, probeMessages, {
+        mode: "fast",
+        maxTokensOverride: 64,
+        timeoutMs: 25000,
+        maxNetTries: 1
+      });
+      const reply = (turn.content || "").trim().slice(0, 80) || "(已连接)";
+      return {
+        ok: true,
+        provider: "anthropic",
+        model: turn.model || cfg.anthropicModel,
+        endpoint,
+        latencyMs: Date.now() - t0,
+        reply
+      };
+    }
+
+    // Local CLI probe
+    const cliTool = cfg.cliTool || "claude";
+    const cliPath = findLocalCliPath(cliTool);
+    if (!cliPath) {
+      return {
+        ok: false,
+        provider: "cli",
+        cliTool,
+        latencyMs: Date.now() - t0,
+        error: `未在本机检测到 ${cliTool}，可先安装（npm run setup -- --install-cli=${cliTool}）或切换为 OpenAI / Anthropic API`
+      };
+    }
+    const out = await callLocalCli(cfg, probeSystem, probeMessages, { mode: "fast", timeoutMs: 35000 });
+    return {
+      ok: true,
+      provider: "cli",
+      cliTool,
+      cliPath,
+      model: cfg.cliModel || "sonnet",
+      endpoint: cliPath,
+      latencyMs: Date.now() - t0,
+      reply: String(out || "").trim().slice(0, 80) || "OK"
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      provider: cfg.provider,
+      model: cfg.provider === "anthropic" ? cfg.anthropicModel : (cfg.provider === "openai" ? cfg.model : cfg.cliTool),
+      endpoint: cfg.provider === "anthropic"
+        ? normalizeAnthropicMessagesUrl(cfg.anthropicBaseUrl)
+        : (cfg.provider === "openai" ? normalizeChatCompletionsUrl(cfg.baseUrl) : (findLocalCliPath(cfg.cliTool || "claude") || cfg.cliTool)),
+      latencyMs: Date.now() - t0,
+      error: err?.message || String(err)
+    };
+  }
+}
+
+async function locateEditSections(cfg, sections, userPrompt, { customAudio = false, signal = null } = {}) {
+  throwIfAborted(signal);
   const outline = formatOutline(sections);
   const validIds = new Set(sections.map(s => s.id));
   const sys = `You are a code locator for a pixel VFX JS module.
@@ -755,13 +1707,15 @@ Rules:
 - If the request changes a visual element drawn by a helper function (e.g. fn:drawArray) AND its call site in draw(), include both.`;
   const usr = `customAudio=${customAudio}\nUser edit request: ${userPrompt}\n\nFile outline:\n${outline}`;
   try {
-    const raw = await invokeModel(cfg, sys, [{ role: "user", content: usr }], { mode: "fast", maxTokensOverride: 512 });
+    const raw = await invokeModel(cfg, sys, [{ role: "user", content: usr }], { mode: "fast", maxTokensOverride: 2048, allowContinue: false, signal });
     const parsed = JSON.parse(extractCodeBlock(raw));
     const picked = (Array.isArray(parsed?.sectionIds) ? parsed.sectionIds : []).filter(id => validIds.has(id));
     if (picked.length) {
       return { sectionIds: picked.slice(0, 6), needAudio: Boolean(parsed?.needAudio) || customAudio };
     }
-  } catch {}
+  } catch (err) {
+    if (err?.code === "CANCELLED" || signal?.aborted) throw err;
+  }
   // Safe fallback: pick all non-audioFx sections if visual, or audioFx if customAudio
   const fallback = sections
     .filter(s => (customAudio ? true : s.kind !== "audioFx"))
@@ -770,7 +1724,47 @@ Rules:
   return { sectionIds: fallback, needAudio: customAudio };
 }
 
-async function runSurgicalEdit({ cfg, kind, uniqueId, existingCode, prompt, mode = "fast", customAudio = false, sketchContext = null }) {
+function activeModelLabel(cfg) {
+  if (cfg.provider === "cli") return `${cfg.cliTool || "claude"} CLI`;
+  if (cfg.provider === "anthropic") return cfg.anthropicModel || "Anthropic";
+  return cfg.model || "OpenAI";
+}
+
+function makeProgressEmitter(onProgress, cfg, mode) {
+  const model = activeModelLabel(cfg);
+  const modeTag = mode === "deep" ? "深度" : "快速";
+  return ev => {
+    if (typeof onProgress !== "function") return;
+    let text = ev.text || "";
+    if (!text) {
+      if (ev.stage === "locate") text = `[${modeTag}] 正在索引并定位待修改代码区块 (${model})...`;
+      else if (ev.stage === "llm_wait") {
+        const tryStr = ev.attempt > 1 ? ` · 第 ${ev.attempt}/3 次` : "";
+        text = `[${modeTag}] 等待 ${model} 响应${tryStr}...`;
+      } else if (ev.stage === "thinking") {
+        text = `[${modeTag}] ${model} 思考中 (${ev.chars} 字符)...`;
+      } else if (ev.stage === "streaming") {
+        text = `[${modeTag}] 正在接收代码 (${ev.chars} 字符)...`;
+      } else if (ev.stage === "continue") {
+        text = `[${modeTag}] 输出触达上限，自动续写 (第 ${ev.round} 轮)...`;
+      } else if (ev.stage === "safety") {
+        text = `[${modeTag}] 正在静态安全检查...`;
+      } else if (ev.stage === "sandbox") {
+        text = `[${modeTag}] 正在沙箱实跑 3 帧验收...`;
+      } else if (ev.stage === "retry") {
+        text = `[${modeTag}] 第 ${ev.attempt} 次未通过 (${String(ev.reason || "").slice(0, 36)})，自动重试...`;
+      }
+    }
+    try { onProgress({ ...ev, model, text }); } catch {}
+  };
+}
+
+async function runSurgicalEdit({ cfg, kind, uniqueId, existingCode, prompt, mode = "fast", customAudio = false, sketchContext = null, onProgress = null, signal = null }) {
+  if (signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+  const tStart = Date.now();
+  let llmMs = 0;
+  let sandboxMs = 0;
+  const emit = makeProgressEmitter(onProgress, cfg, mode);
   const sections = indexModuleSections(existingCode);
   const lineCount = existingCode.split(/\r?\n/).length;
 
@@ -779,9 +1773,14 @@ async function runSurgicalEdit({ cfg, kind, uniqueId, existingCode, prompt, mode
   let focusedSource = existingCode;
 
   if (lineCount > 160 && sections.length > 3) {
-    const loc = await locateEditSections(cfg, sections, prompt, { customAudio });
-    selectedIds = loc.sectionIds;
-    needAudio = loc.needAudio || selectedIds.some(id => id.startsWith("audioFx"));
+    emit({ stage: "locate" });
+    try {
+      const loc = await locateEditSections(cfg, sections, prompt, { customAudio, signal });
+      selectedIds = loc.sectionIds;
+      needAudio = loc.needAudio || selectedIds.some(id => id.startsWith("audioFx"));
+    } catch (err) {
+      if (err?.code === "CANCELLED" || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+    }
     // If customAudio is requested on a file that doesn't have audioFx yet, include the tail of export default
     if (customAudio && !sections.some(s => s.kind === "audioFx")) {
       const lastSec = sections[sections.length - 1];
@@ -833,27 +1832,62 @@ replacement lines
 
   let lastError = "";
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const raw = await invokeModel(cfg, system, messages, { mode });
+    if (signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+    let raw = "";
+    const tLlm = Date.now();
+    emit({ stage: "llm_wait", attempt });
+    try {
+      raw = await invokeModel(cfg, system, messages, { mode, onProgress: ev => emit({ ...ev, attempt }), signal });
+      llmMs += Date.now() - tLlm;
+    } catch (err) {
+      llmMs += Date.now() - tLlm;
+      if (err?.code === "CANCELLED" || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+      if (err?.nonRetryable) return { ok: false, error: err.message };
+      lastError = err?.message || String(err);
+      if (attempt < 3) {
+        emit({ stage: "retry", attempt, reason: lastError });
+        if (err?.code === "REASONING_EXHAUSTED" || err?.code === "TRUNCATED") {
+          messages.splice(1);
+          messages.push({
+            role: "user",
+            content: "Previous attempt hit token limit. Keep internal thinking ultra-brief (<200 words) and output ONLY minimal, compact <<<SEARCH ... === ... >>> patch blocks."
+          });
+        }
+        continue;
+      }
+      return { ok: false, error: lastError };
+    }
     const patchRes = parseAndApplyPatches(existingCode, raw);
     if (!patchRes.ok) {
       lastError = `Patch apply failed: ${patchRes.error}`;
+      emit({ stage: "retry", attempt, reason: "补丁定位未命中" });
+      messages.splice(1);
       messages.push({ role: "assistant", content: raw });
       messages.push({ role: "user", content: `${lastError}\nPlease copy the exact lines from the provided excerpt into <<<SEARCH and output ONLY valid <<<SEARCH ... === ... >>> blocks.` });
       continue;
     }
 
+    emit({ stage: "safety", attempt });
     const normalized = normalizeImportsToSdkWeb(patchRes.code);
     const safety = staticSafetyCheck(normalized);
     if (!safety.ok) {
       lastError = `Static safety check failed: ${safety.issues.join("; ")}`;
+      emit({ stage: "retry", attempt, reason: safety.issues[0] || "安全校验未通过" });
+      messages.splice(1);
       messages.push({ role: "assistant", content: raw });
       messages.push({ role: "user", content: `${lastError}\nPlease output corrected <<<SEARCH ... === ... >>> patch blocks.` });
       continue;
     }
 
-    const sandbox = await runSandboxTest(normalized, kind, 2500, customAudio);
+    emit({ stage: "sandbox", attempt });
+    const tSb = Date.now();
+    const sandbox = await runSandboxTest(normalized, kind, 2500, customAudio, signal);
+    sandboxMs += Date.now() - tSb;
+    if (sandbox.cancelled || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
     if (!sandbox.ok) {
       lastError = `Sandbox render test failed: ${sandbox.error}`;
+      emit({ stage: "retry", attempt, reason: sandbox.error });
+      messages.splice(1);
       messages.push({ role: "assistant", content: raw });
       messages.push({ role: "user", content: `${lastError}\nPlease fix the bug and output ONLY corrected <<<SEARCH ... === ... >>> patch blocks (against the ORIGINAL excerpt provided above).` });
       continue;
@@ -895,7 +1929,8 @@ replacement lines
       targetKind: kind,
       entry,
       meta: sandbox.meta,
-      attempts: attempt
+      attempts: attempt,
+      timing: { totalMs: Date.now() - tStart, llmMs, sandboxMs }
     };
   }
 
@@ -913,9 +1948,16 @@ export async function generateVfxAsset({
   editAsset = null,
   sketchContext = null,
   regenerateWithSketch = false,
-  configOverride = null
+  configOverride = null,
+  onProgress = null,
+  signal = null
 }) {
+  if (signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+  const tStart = Date.now();
+  let llmMs = 0;
+  let sandboxMs = 0;
   const cfg = { ...readAiConfig(), ...(configOverride || {}) };
+  const emit = makeProgressEmitter(onProgress, cfg, mode);
   const isEdit = Boolean(editAsset?.kind && editAsset?.id);
   const resolvedKind = isEdit ? editAsset.kind : targetKind;
   const uniqueId = isEdit ? editAsset.id : `ai_${resolvedKind}_${Date.now().toString(36)}`;
@@ -925,7 +1967,7 @@ export async function generateVfxAsset({
     const existingCode = getGeneratedModuleSource(editAsset.kind, editAsset.id) || "";
     if (!existingCode) throw new Error(`找不到要编辑的 AI 资产源码 (${editAsset.kind}/${editAsset.id})`);
     if (!regenerateWithSketch) {
-      return runSurgicalEdit({ cfg, kind: resolvedKind, uniqueId, existingCode, prompt, mode, customAudio, sketchContext });
+      return runSurgicalEdit({ cfg, kind: resolvedKind, uniqueId, existingCode, prompt, mode, customAudio, sketchContext, onProgress, signal });
     }
     prevSourceForBackup = existingCode;
   }
@@ -936,7 +1978,33 @@ export async function generateVfxAsset({
   let lastError = "";
 
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const raw = await invokeModel(cfg, built.system, messages, { mode });
+    if (signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+    let raw = "";
+    const tLlm = Date.now();
+    emit({ stage: "llm_wait", attempt });
+    try {
+      raw = await invokeModel(cfg, built.system, messages, { mode, onProgress: ev => emit({ ...ev, attempt }), signal });
+      llmMs += Date.now() - tLlm;
+    } catch (err) {
+      llmMs += Date.now() - tLlm;
+      if (err?.code === "CANCELLED" || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+      if (err?.nonRetryable) return { ok: false, error: err.message };
+      lastError = err?.message || String(err);
+      if (attempt < 3) {
+        emit({ stage: "retry", attempt, reason: lastError });
+        if (err?.code === "REASONING_EXHAUSTED" || err?.code === "TRUNCATED") {
+          messages.splice(1);
+          messages.push({
+            role: "user",
+            content: built.isJson
+              ? "Previous attempt hit token limit. Keep thinking ultra-brief and return ONLY compact valid JSON."
+              : "Previous attempt hit token limit. Keep internal thinking ultra-brief (<250 words) and write a clean, complete JS module inside a single ```js ... ``` block."
+          });
+        }
+        continue;
+      }
+      return { ok: false, error: lastError };
+    }
     const extracted = extractCodeBlock(raw);
 
     if (built.isJson) {
@@ -951,28 +2019,48 @@ export async function generateVfxAsset({
           obj.custom = true;
           obj.aiGenerated = true;
         }
-        return { ok: true, isJson: true, edited: isEdit, mode, targetKind: resolvedKind, data: obj, attempts: attempt };
+        return {
+          ok: true,
+          isJson: true,
+          edited: isEdit,
+          mode,
+          targetKind: resolvedKind,
+          data: obj,
+          attempts: attempt,
+          timing: { totalMs: Date.now() - tStart, llmMs, sandboxMs }
+        };
       } catch (err) {
         lastError = `JSON parse/schema error: ${err.message}`;
+        emit({ stage: "retry", attempt, reason: "JSON 格式错误" });
+        messages.splice(1);
         messages.push({ role: "assistant", content: raw });
         messages.push({ role: "user", content: `The output failed validation: ${lastError}. Please return ONLY valid JSON.` });
         continue;
       }
     }
 
-    // JS ESM plugin path: static safety check -> Node Worker 3-frame sandbox
+    // JS ESM plugin path: static safety check -> Node Worker 5-frame sandbox
+    emit({ stage: "safety", attempt });
     const normalized = normalizeImportsToSdkWeb(extracted);
     const safety = staticSafetyCheck(normalized);
     if (!safety.ok) {
       lastError = `Static safety check failed: ${safety.issues.join("; ")}`;
+      emit({ stage: "retry", attempt, reason: safety.issues[0] || "安全校验未通过" });
+      messages.splice(1);
       messages.push({ role: "assistant", content: raw });
       messages.push({ role: "user", content: `${lastError}\nPlease fix and output ONLY the corrected \`\`\`js code block.` });
       continue;
     }
 
-    const sandbox = await runSandboxTest(normalized, resolvedKind, 2500, customAudio);
+    emit({ stage: "sandbox", attempt });
+    const tSb = Date.now();
+    const sandbox = await runSandboxTest(normalized, resolvedKind, 2500, customAudio, signal);
+    sandboxMs += Date.now() - tSb;
+    if (sandbox.cancelled || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
     if (!sandbox.ok) {
       lastError = `Sandbox render test failed: ${sandbox.error}`;
+      emit({ stage: "retry", attempt, reason: sandbox.error });
+      messages.splice(1);
       messages.push({ role: "assistant", content: raw });
       messages.push({ role: "user", content: `${lastError}\nPlease fix the bug and output ONLY the corrected \`\`\`js code block.` });
       continue;
@@ -1015,7 +2103,8 @@ export async function generateVfxAsset({
       targetKind: resolvedKind,
       entry,
       meta: sandbox.meta,
-      attempts: attempt
+      attempts: attempt,
+      timing: { totalMs: Date.now() - tStart, llmMs, sandboxMs }
     };
   }
 

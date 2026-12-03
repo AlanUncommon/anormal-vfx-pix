@@ -11,9 +11,11 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { validateVfxFile } from "./sdk/core/vfx-file.js";
+import { findFfmpegExecutable } from "./sdk/cli/doctor.mjs";
 import {
   readAiConfig,
   saveAiConfig,
+  testAiConnection,
   readGeneratedManifest,
   deleteGeneratedAsset,
   revertGeneratedAsset,
@@ -21,11 +23,21 @@ import {
   generateVfxAsset
 } from "./ai/generator.mjs";
 
+const IS_WIN = process.platform === "win32";
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECTS_DIR = path.join(DIR, "projects");
 const TEMPLATES_DIR = path.join(DIR, "sdk", "templates");
 const PORT = Number(process.env.PORT || 4180);
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+function pathsEqual(a, b) {
+  return IS_WIN ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function isSubPath(parent, child) {
+  const rel = path.relative(parent, child);
+  return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -77,10 +89,7 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
 }
 
 function resolveFfmpegBin() {
-  for (const p of ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "ffmpeg"]) {
-    if (p === "ffmpeg" || fs.existsSync(p)) return p;
-  }
-  return "ffmpeg";
+  return findFfmpegExecutable() || "ffmpeg";
 }
 
 function encodeFramesToMp4({ frames, fps = 24, wavBase64 = "", transparent = true, outSize = 1024 }) {
@@ -110,7 +119,9 @@ function encodeFramesToMp4({ frames, fps = 24, wavBase64 = "", transparent = tru
 
       args.push("-vf", `scale=${safeSize}:${safeSize}:flags=neighbor`);
 
-      if (transparent) {
+      // hevc_videotoolbox alpha encoding is macOS-only; gracefully fall back to H.264 on Windows/Linux
+      const useAlphaHevc = transparent && process.platform === "darwin";
+      if (useAlphaHevc) {
         // High-res 1024x1024 HEVC with Alpha inside .mp4 (exact integer nearest-neighbor pixel upscale)
         args.push(
           "-c:v", "hevc_videotoolbox",
@@ -133,14 +144,14 @@ function encodeFramesToMp4({ frames, fps = 24, wavBase64 = "", transparent = tru
       if (hasAudio) args.push("-c:a", "aac", "-b:a", "192k", "-shortest");
       args.push(outPath);
 
-      execFile(resolveFfmpegBin(), args, { timeout: 45000 }, (err, _stdout, stderr) => {
+      execFile(resolveFfmpegBin(), args, { timeout: 45000, windowsHide: true }, (err, _stdout, stderr) => {
         try {
           if (err) {
             reject(new Error(`ffmpeg 编码失败: ${stderr?.trim() || err.message}`));
             return;
           }
           const buf = fs.readFileSync(outPath);
-          resolve(buf);
+          resolve({ buf, alphaFallback: transparent && !useAlphaHevc });
         } finally {
           fs.rmSync(tmpDir, { recursive: true, force: true });
         }
@@ -172,8 +183,7 @@ function resolveProjectPath(relInput, { requireVfxExt = false } = {}) {
     throw Object.assign(new Error("Only .vfx.json files are permitted"), { status: 403 });
   }
   const full = path.resolve(PROJECTS_DIR, ...segments);
-  const rootPrefix = PROJECTS_DIR + path.sep;
-  if (!full.startsWith(rootPrefix)) {
+  if (!isSubPath(PROJECTS_DIR, full)) {
     throw Object.assign(new Error("Path escapes projects directory"), { status: 403 });
   }
   return { full, rel: segments.join("/"), segments };
@@ -249,7 +259,16 @@ function atomicWriteJson(fullPath, obj) {
   fs.mkdirSync(path.dirname(fullPath), { recursive: true });
   const tmp = `${fullPath}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
-  fs.renameSync(tmp, fullPath);
+  try {
+    fs.renameSync(tmp, fullPath);
+  } catch (err) {
+    if (IS_WIN && (err?.code === "EPERM" || err?.code === "EACCES" || err?.code === "EEXIST")) {
+      fs.copyFileSync(tmp, fullPath);
+      try { fs.unlinkSync(tmp); } catch {}
+    } else {
+      throw err;
+    }
+  }
 }
 
 async function handleApi(req, res, urlObj) {
@@ -303,14 +322,14 @@ async function handleApi(req, res, urlObj) {
       if (!fs.existsSync(src.full)) {
         return sendJson(res, 404, { ok: false, error: "Source does not exist" });
       }
-      if (fs.existsSync(dst.full) && src.full !== dst.full) {
+      if (fs.existsSync(dst.full) && !pathsEqual(src.full, dst.full)) {
         return sendJson(res, 409, { ok: false, error: "Destination already exists" });
       }
       const isFile = fs.statSync(src.full).isFile();
       if (isFile && !dst.rel.endsWith(".vfx.json")) {
         return sendJson(res, 400, { ok: false, error: "Target file must end with .vfx.json" });
       }
-      if (!isFile && (dst.full === src.full || dst.full.startsWith(src.full + path.sep))) {
+      if (!isFile && (pathsEqual(dst.full, src.full) || isSubPath(src.full, dst.full))) {
         return sendJson(res, 400, { ok: false, error: "Cannot move folder into itself" });
       }
       fs.mkdirSync(path.dirname(dst.full), { recursive: true });
@@ -453,7 +472,13 @@ async function handleApi(req, res, urlObj) {
       const cfg = readAiConfig();
       return sendJson(res, 200, {
         ok: true,
-        config: { ...cfg, hasApiKey: Boolean(cfg.apiKey), apiKey: cfg.apiKey ? "••••••••" : "" }
+        config: {
+          ...cfg,
+          hasApiKey: Boolean(cfg.apiKey),
+          apiKey: cfg.apiKey ? "••••••••" : "",
+          hasAnthropicApiKey: Boolean(cfg.anthropicApiKey),
+          anthropicApiKey: cfg.anthropicApiKey ? "••••••••" : ""
+        }
       });
     }
 
@@ -461,11 +486,24 @@ async function handleApi(req, res, urlObj) {
       const body = await readJsonBody(req);
       const patch = { ...body };
       if (patch.apiKey === "••••••••") delete patch.apiKey;
+      if (patch.anthropicApiKey === "••••••••") delete patch.anthropicApiKey;
       const saved = saveAiConfig(patch);
       return sendJson(res, 200, {
         ok: true,
-        config: { ...saved, hasApiKey: Boolean(saved.apiKey), apiKey: saved.apiKey ? "••••••••" : "" }
+        config: {
+          ...saved,
+          hasApiKey: Boolean(saved.apiKey),
+          apiKey: saved.apiKey ? "••••••••" : "",
+          hasAnthropicApiKey: Boolean(saved.anthropicApiKey),
+          anthropicApiKey: saved.anthropicApiKey ? "••••••••" : ""
+        }
       });
+    }
+
+    if (pathname === "/api/ai/test" && method === "POST") {
+      const body = await readJsonBody(req);
+      const result = await testAiConnection(body || {});
+      return sendJson(res, 200, result);
     }
 
     if (pathname === "/api/generated/manifest" && method === "GET") {
@@ -504,7 +542,7 @@ async function handleApi(req, res, urlObj) {
       const body = await readJsonBody(req, 32 * 1024 * 1024);
       const frames = Array.isArray(body?.frames) ? body.frames : [];
       if (!frames.length) return sendJson(res, 400, { ok: false, error: "缺少导出帧序列" });
-      const mp4Buf = await encodeFramesToMp4({
+      const { buf: mp4Buf, alphaFallback } = await encodeFramesToMp4({
         frames,
         fps: body?.fps || 24,
         wavBase64: body?.wavBase64 || "",
@@ -514,6 +552,7 @@ async function handleApi(req, res, urlObj) {
       res.writeHead(200, {
         "Content-Type": "video/mp4",
         "Content-Length": mp4Buf.length,
+        "X-Vfx-Alpha-Fallback": alphaFallback ? "1" : "0",
         "Cache-Control": "no-store"
       });
       res.end(mp4Buf);
@@ -532,28 +571,80 @@ async function handleApi(req, res, urlObj) {
       if (!prompt && !sketchContext?.curves?.length) {
         return sendJson(res, 400, { ok: false, error: "请输入特效描述提示词或绘制曲线" });
       }
-      const result = await generateVfxAsset({
-        targetKind,
-        prompt: prompt || sketchContext?.name || "自定义曲线特效主体",
-        mode,
-        customAudio,
-        editAsset,
-        sketchContext,
-        regenerateWithSketch
+      const wantsNdjson = String(req.headers.accept || "").includes("application/x-ndjson");
+      const writeNdjson = obj => {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(`${JSON.stringify(obj)}\n`);
+        }
+      };
+
+      res.writeHead(200, {
+        "Content-Type": wantsNdjson ? "application/x-ndjson; charset=utf-8" : "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Accel-Buffering": "no"
       });
-      if (!result.ok) return sendJson(res, 422, result);
-      return sendJson(res, 200, result);
+      if (!wantsNdjson) res.write(" ");
+      const reqAbort = new AbortController();
+      const hb = setInterval(() => {
+        if (res.writableEnded || res.destroyed) return;
+        if (wantsNdjson) writeNdjson({ type: "ping" });
+        else res.write(" ");
+      }, 10000);
+      res.on("close", () => {
+        clearInterval(hb);
+        if (!res.writableEnded) reqAbort.abort();
+      });
+      try {
+        const result = await generateVfxAsset({
+          targetKind,
+          prompt: prompt || sketchContext?.name || "自定义曲线特效主体",
+          mode,
+          customAudio,
+          editAsset,
+          sketchContext,
+          regenerateWithSketch,
+          signal: reqAbort.signal,
+          onProgress: wantsNdjson ? ev => writeNdjson({ type: "progress", ...ev }) : null
+        });
+        if (!res.writableEnded && !res.destroyed) {
+          if (wantsNdjson) {
+            writeNdjson({ type: "result", data: result });
+            res.end();
+          } else {
+            res.end(JSON.stringify(result));
+          }
+        }
+      } catch (genErr) {
+        if (!res.writableEnded && !res.destroyed) {
+          const errObj = { ok: false, error: genErr?.message || "生成服务内部错误" };
+          if (wantsNdjson) {
+            writeNdjson({ type: "result", data: errObj });
+            res.end();
+          } else {
+            res.end(JSON.stringify(errObj));
+          }
+        }
+      } finally {
+        clearInterval(hb);
+      }
+      return;
     }
 
     return sendJson(res, 404, { ok: false, error: "API route not found" });
   } catch (err) {
+    if (res.headersSent) {
+      if (!res.writableEnded && !res.destroyed) {
+        res.end(JSON.stringify({ ok: false, error: err.message || "Internal server error" }));
+      }
+      return;
+    }
     return sendJson(res, err.status || 500, { ok: false, error: err.message || "Internal server error" });
   }
 }
 
 export function createStudioServer() {
   ensureProjectsDir();
-  return http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
     const urlObj = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
     const reqPath = decodeURIComponent(urlObj.pathname);
 
@@ -570,20 +661,25 @@ export function createStudioServer() {
     let rel = reqPath.replace(/^\/+/, "");
     if (rel.endsWith("/")) rel += "index.html";
     const full = path.resolve(DIR, rel);
-    if (!full.startsWith(DIR + path.sep) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+    if (!isSubPath(DIR, full) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
       res.writeHead(404);
       res.end("Not found");
       return;
     }
     res.writeHead(200, {
-      "Content-Type": MIME[path.extname(full)] || "application/octet-stream",
+      "Content-Type": MIME[path.extname(full).toLowerCase()] || "application/octet-stream",
       "Cache-Control": "no-store"
     });
     fs.createReadStream(full).pipe(res);
   });
+  // Disable Node's default 5-minute requestTimeout so long AI generations never drop sockets mid-flight
+  server.requestTimeout = 0;
+  server.headersTimeout = 65000;
+  server.keepAliveTimeout = 65000;
+  return server;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain = Boolean(process.argv[1]) && pathsEqual(path.resolve(process.argv[1]), fileURLToPath(import.meta.url));
 if (isMain) {
   createStudioServer().listen(PORT, "127.0.0.1", () => {
     console.log(`VFX Studio running at http://127.0.0.1:${PORT}/app/`);

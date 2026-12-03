@@ -12,10 +12,15 @@ export class ProjectFS {
   }
 
   async _json(url, opts = {}) {
-    const res = await fetch(url, {
-      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-      ...opts
-    });
+    let res;
+    try {
+      res = await fetch(url, {
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        ...opts
+      });
+    } catch (err) {
+      throw new Error(`连接本地 VFX Studio 服务中断（${err?.message || "Failed to fetch"}），请确认服务仍在运行后重试`);
+    }
     const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
     if (!res.ok || data.ok === false) {
       throw new Error(data.error || (data.errors ? data.errors.join("; ") : `HTTP ${res.status}`));
@@ -85,6 +90,20 @@ export class ProjectFS {
     return res.config;
   }
 
+  async testAiConnection(draft = {}) {
+    let res;
+    try {
+      res = await fetch("/api/ai/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(draft)
+      });
+    } catch (err) {
+      return { ok: false, error: `无法连接本地 VFX Studio 服务（${err?.message || "Failed to fetch"}）` };
+    }
+    return res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+  }
+
   async fetchGeneratedManifest() {
     const res = await this._json("/api/generated/manifest");
     return res.assets || [];
@@ -107,12 +126,88 @@ export class ProjectFS {
   async generateAsset(
     targetKind,
     prompt,
-    { mode = "fast", customAudio = false, editAsset = null, sketchContext = null, regenerateWithSketch = false } = {}
+    { mode = "fast", customAudio = false, editAsset = null, sketchContext = null, regenerateWithSketch = false, onProgress = null, signal = null } = {}
   ) {
-    return this._json("/api/generate", {
-      method: "POST",
-      body: JSON.stringify({ targetKind, prompt, mode, customAudio, editAsset, sketchContext, regenerateWithSketch })
-    });
+    let res;
+    try {
+      res = await fetch("/api/generate", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/x-ndjson, application/json"
+        },
+        body: JSON.stringify({ targetKind, prompt, mode, customAudio, editAsset, sketchContext, regenerateWithSketch }),
+        signal
+      });
+    } catch (err) {
+      if (err?.name === "AbortError" || signal?.aborted) {
+        const ce = new Error("已取消生成");
+        ce.cancelled = true;
+        throw ce;
+      }
+      throw new Error(`连接本地 VFX Studio 服务中断（${err?.message || "Failed to fetch"}），请确认服务仍在运行后重试`);
+    }
+
+    const ct = String(res.headers.get("content-type") || "").toLowerCase();
+    if (!ct.includes("application/x-ndjson") || !res.body?.getReader) {
+      const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || (data.errors ? data.errors.join("; ") : `HTTP ${res.status}`));
+      }
+      return data;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buf = "";
+    let finalResult = null;
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split(/\r?\n/);
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          let msg = null;
+          try { msg = JSON.parse(trimmed); } catch { continue; }
+          if (msg.type === "progress") {
+            onProgress?.(msg);
+          } else if (msg.type === "result") {
+            finalResult = msg.data;
+          }
+        }
+      }
+    } catch (err) {
+      if (err?.name === "AbortError" || signal?.aborted) {
+        const ce = new Error("已取消生成");
+        ce.cancelled = true;
+        throw ce;
+      }
+      throw new Error(`生成流意外中断（${err?.message || "stream closed"}），请重试`);
+    }
+    if (buf.trim()) {
+      try {
+        const msg = JSON.parse(buf.trim());
+        if (msg.type === "result") finalResult = msg.data;
+      } catch {}
+    }
+
+    if (!finalResult) {
+      throw new Error("生成流提前结束，未收到最终结果，请重试");
+    }
+    if (finalResult.cancelled) {
+      const ce = new Error("已取消生成");
+      ce.cancelled = true;
+      throw ce;
+    }
+    if (finalResult.ok === false) {
+      throw new Error(finalResult.error || "生成失败");
+    }
+    return finalResult;
   }
 
   async readFile(relPath) {

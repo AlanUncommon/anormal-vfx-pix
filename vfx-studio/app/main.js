@@ -18,6 +18,7 @@ import { PaletteModal } from "./palette-modal.js";
 import { SketchShapeModal } from "./sketch-shape-modal.js";
 import { StagePanel } from "./stage-panel.js";
 import { GenPopover } from "./gen-popover.js";
+import { AiConfigModal, formatAiButtonBadge } from "./ai-config-modal.js";
 
 const LEGACY_STORAGE_KEY = "vfx_studio_v62_node_projects";
 let customPalettes = [];
@@ -319,19 +320,43 @@ async function applyGeneratedResult(res, worldPos = null) {
   }
   canvas.rebuildNodes();
   rebakeActiveFile(false);
+  const timingTag = res.timing
+    ? `（模型 ${(res.timing.llmMs / 1000).toFixed(1)}s · 沙箱 ${Math.max(1, Math.round(res.timing.sandboxMs))}ms）`
+    : "";
   if (res.reverted) {
     showToast(`已回退「${asset.name}」至上一版本`);
   } else if (res.edited) {
     const locTag = res.locatedSections?.length ? `（定位 ${res.locatedSections.slice(0, 3).join(", ")}）` : "";
-    showToast(`已精准局部更新「${asset.name}」${locTag}`);
+    showToast(`已精准局部更新「${asset.name}」${locTag}${timingTag}`);
   } else {
-    showToast(`已生成「${asset.name}」并加入节点库与画布`);
+    showToast(`已生成「${asset.name}」并加入节点库与画布${timingTag}`);
   }
 }
+
+function updateAiTopbarBadge(cfg) {
+  const btn = document.getElementById("btn-ai-config");
+  const dot = document.getElementById("ai-cfg-dot");
+  const lbl = document.getElementById("ai-cfg-label");
+  if (!btn || !dot || !lbl) return;
+  const info = formatAiButtonBadge(cfg);
+  lbl.textContent = info.text;
+  btn.title = info.title;
+  dot.classList.toggle("ready", info.ready);
+  dot.classList.toggle("warn", !info.ready);
+}
+
+const aiConfigModal = new AiConfigModal({
+  fsClient,
+  onConfigChanged: updateAiTopbarBadge,
+  onToast: showToast
+});
+
+document.getElementById("btn-ai-config")?.addEventListener("click", () => aiConfigModal.open());
 
 const genPopover = new GenPopover({
   fsClient,
   onGenerated: applyGeneratedResult,
+  onOpenAiSettings: () => aiConfigModal.open(),
   onToast: showToast
 });
 
@@ -358,6 +383,7 @@ const paletteModal = new PaletteModal({
 const sketchModal = new SketchShapeModal({
   getRegistry: () => registry,
   fsClient,
+  onOpenAiSettings: () => aiConfigModal.open(),
   onGeneratedBody: async res => applyGeneratedResult(res, null),
   onAuditionBody(bodyId, frameCount = 24, fps = 24) {
     try {
@@ -854,9 +880,15 @@ async function exportCurrentMp4() {
       throw new Error(err.error || `HTTP ${res.status}`);
     }
     const mp4Blob = await res.blob();
-    const base = (tab.store.file.name || "vfx").replace(/\s+/g, "_");
-    downloadBlob(mp4Blob, `${base}_1024_alpha.mp4`);
-    showToast(`已导出 1024×1024 透明高清 ${base}_1024_alpha.mp4（${N} 帧 · 含音效）`);
+    const alphaFallback = res.headers.get("X-Vfx-Alpha-Fallback") === "1";
+    const base = (tab.store.file.name || "vfx").replace(/[\\/:*?"<>|\s]+/g, "_");
+    const fileName = alphaFallback ? `${base}_1024.mp4` : `${base}_1024_alpha.mp4`;
+    downloadBlob(mp4Blob, fileName);
+    showToast(
+      alphaFallback
+        ? `已导出 1024×1024 高清 ${fileName}（${N} 帧 · 含音效；当前系统不支持 HEVC Alpha，已回退 H.264）`
+        : `已导出 1024×1024 透明高清 ${fileName}（${N} 帧 · 含音效）`
+    );
   } catch (err) {
     showToast(`导出 MP4 失败：${err.message}`);
   } finally {
@@ -1065,13 +1097,15 @@ function findFirstFile(entries) {
 
 async function boot() {
   await migrateLegacyLocalStorage();
-  const [entries, templates, catalog, shapes, genList] = await Promise.all([
+  const [entries, templates, catalog, shapes, genList, aiCfg] = await Promise.all([
     fsClient.fetchTree(),
     fsClient.fetchTemplates(),
     fsClient.fetchCatalog().catch(() => ({ hidden: [], customPalettes: [] })),
     fsClient.fetchShapes().catch(() => []),
-    fsClient.fetchGeneratedManifest().catch(() => [])
+    fsClient.fetchGeneratedManifest().catch(() => []),
+    fsClient.fetchAiConfig().catch(() => null)
   ]);
+  updateAiTopbarBadge(aiCfg);
   customPalettes = catalog.customPalettes || [];
   customShapes = shapes || [];
   generatedManifest = genList || [];
@@ -1119,4 +1153,4 @@ function loop(now) {
 boot();
 requestAnimationFrame(loop);
 
-window.__vfxStudio = { fsClient, tabs, sidebar, canvas, stagePanel, modal, genPopover, registry, runtimes };
+window.__vfxStudio = { fsClient, tabs, sidebar, canvas, stagePanel, modal, genPopover, aiConfigModal, registry, runtimes };

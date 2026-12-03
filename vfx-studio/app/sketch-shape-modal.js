@@ -52,6 +52,7 @@ export class SketchShapeModal {
     onGeneratedBody,
     onAuditionBody,
     onExportSkillRequest,
+    onOpenAiSettings,
     onToast
   }) {
     this.getRegistry = getRegistry;
@@ -60,6 +61,7 @@ export class SketchShapeModal {
     this.onGeneratedBody = onGeneratedBody;
     this.onAuditionBody = onAuditionBody;
     this.onExportSkillRequest = onExportSkillRequest;
+    this.onOpenAiSettings = onOpenAiSettings || null;
     this.onToast = onToast || (() => {});
 
     this.isOpen = false;
@@ -176,6 +178,7 @@ export class SketchShapeModal {
                     <button type="button" class="gp-mode-btn" data-aimode="deep">深度</button>
                   </div>
                   <button type="button" id="sk-btn-audio" class="gp-audio-btn" title="开启后联读 audio-design Skill，同步定制专属程序化 DSP 音效">定制音效</button>
+                  <button type="button" id="sk-btn-ai-cfg" class="gp-audio-btn" title="打开统一 AI 通道配置与连通性测试">AI 配置</button>
                 </div>
               </div>
 
@@ -203,6 +206,7 @@ export class SketchShapeModal {
               <div class="gp-status hidden" id="sk-status">
                 <span class="gp-spinner" id="sk-spinner"></span>
                 <span class="gp-status-text" id="sk-status-text"></span>
+                <button type="button" id="sk-cancel" class="gp-cancel-btn hidden">取消</button>
               </div>
             </div>
           </div>
@@ -292,12 +296,21 @@ export class SketchShapeModal {
       this.customAudio = !this.customAudio;
       this._syncAiPanelUi();
     });
+    wrap.querySelector("#sk-btn-ai-cfg")?.addEventListener("click", () => {
+      this.onOpenAiSettings?.();
+    });
 
     // AI actions
     wrap.querySelector("#sk-btn-generate").addEventListener("click", () => this._runAiGenerate({ regenerate: false }));
     wrap.querySelector("#sk-btn-apply-edit").addEventListener("click", () => this._runAiSurgicalEdit());
     wrap.querySelector("#sk-btn-regen").addEventListener("click", () => this._runAiGenerate({ regenerate: true }));
     wrap.querySelector("#sk-btn-revert").addEventListener("click", () => this._runAiRevert());
+    wrap.querySelector("#sk-cancel").addEventListener("click", () => {
+      if (this._abortCtrl) {
+        this._abortCtrl.abort();
+        this._abortCtrl = null;
+      }
+    });
     wrap.querySelector("#sk-edit-prompt").addEventListener("keydown", e => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
@@ -403,17 +416,20 @@ export class SketchShapeModal {
     this.el.querySelectorAll("#sk-preview-seg .seg-btn").forEach(b => b.classList.toggle("active", b.dataset.pl === this.previewLayer));
   }
 
-  _setStatus(text, { loading = false, error = false } = {}) {
+  _setStatus(text, { loading = false, error = false, cancellable = false } = {}) {
     const box = this.el.querySelector("#sk-status");
     const spin = this.el.querySelector("#sk-spinner");
     const lbl = this.el.querySelector("#sk-status-text");
+    const cancelBtn = this.el.querySelector("#sk-cancel");
     if (!text) {
       box.classList.add("hidden");
+      cancelBtn?.classList.add("hidden");
       return;
     }
     box.classList.remove("hidden");
     box.classList.toggle("error", error);
     spin.classList.toggle("hidden", !loading);
+    cancelBtn?.classList.toggle("hidden", !(loading && cancellable));
     lbl.textContent = text;
   }
 
@@ -460,20 +476,17 @@ export class SketchShapeModal {
     }
 
     const modeLabel = this.aiMode === "deep" ? "深度模式" : "快速模式";
-    const stages = [
-      `[${modeLabel}] 正在打包 ${sketchContext.curves.length} 条曲线蓝图与 body-design Skill...`,
-      `[${modeLabel}] 正在锻造像素特效主体代码${this.customAudio ? "与专属音效" : ""}...`,
-      `[${modeLabel}] 正在沙箱实跑 3 帧验收...`
-    ];
     this._setBusy(true);
+    this._abortCtrl = new AbortController();
     const startMs = Date.now();
-    this._setStatus(`${stages[0]} (0s)`, { loading: true });
-    clearInterval(this._stageTimer);
-    this._stageTimer = setInterval(() => {
+    let liveStage = `[${modeLabel}] 正在打包 ${sketchContext.curves.length} 条曲线蓝图并请求模型...`;
+    const renderProgress = () => {
       const sec = Math.floor((Date.now() - startMs) / 1000);
-      const st = sec < 2 ? stages[0] : (sec < (this.aiMode === "deep" ? 28 : 12) ? stages[1] : stages[2]);
-      this._setStatus(`${st} (${sec}s)`, { loading: true });
-    }, 1000);
+      this._setStatus(`${liveStage} (${sec}s)`, { loading: true, cancellable: true });
+    };
+    renderProgress();
+    clearInterval(this._stageTimer);
+    this._stageTimer = setInterval(renderProgress, 1000);
 
     try {
       const res = await this.fsClient.generateAsset("body", prompt, {
@@ -481,8 +494,16 @@ export class SketchShapeModal {
         customAudio: this.customAudio,
         editAsset: (regenerate && this.linkedAsset) ? { kind: "body", id: this.linkedAsset.id } : null,
         sketchContext,
-        regenerateWithSketch: regenerate && Boolean(this.linkedAsset)
+        regenerateWithSketch: regenerate && Boolean(this.linkedAsset),
+        signal: this._abortCtrl.signal,
+        onProgress: ev => {
+          if (ev?.text) {
+            liveStage = ev.text;
+            renderProgress();
+          }
+        }
       });
+      this._abortCtrl = null;
       clearInterval(this._stageTimer);
       this._setStatus("验收通过，正在热加载预览...", { loading: true });
       await this.onGeneratedBody(res);
@@ -502,9 +523,14 @@ export class SketchShapeModal {
         this.onAuditionBody?.(this.linkedAsset.id, this.frameCount, this.fps);
       }
     } catch (err) {
+      this._abortCtrl = null;
       clearInterval(this._stageTimer);
       this._setBusy(false);
-      this._setStatus(`生成失败：${err.message}`, { error: true });
+      if (err?.cancelled) {
+        this._setStatus("已取消生成", { loading: false, error: false });
+      } else {
+        this._setStatus(`生成失败：${err.message}`, { error: true });
+      }
     }
   }
 
@@ -519,28 +545,33 @@ export class SketchShapeModal {
     }
     const sketchContext = this._buildSketchContext();
     const modeLabel = this.aiMode === "deep" ? "深度模式" : "快速模式";
-    const stages = [
-      `[${modeLabel}] 正在索引代码区块与曲线蓝图...`,
-      `[${modeLabel}] 正在生成精准局部补丁 (SEARCH/REPLACE)...`,
-      `[${modeLabel}] 正在沙箱实跑 3 帧验收...`
-    ];
     this._setBusy(true);
+    this._abortCtrl = new AbortController();
     const startMs = Date.now();
-    this._setStatus(`${stages[0]} (0s)`, { loading: true });
-    clearInterval(this._stageTimer);
-    this._stageTimer = setInterval(() => {
+    let liveStage = `[${modeLabel}] 正在索引代码区块并请求模型...`;
+    const renderProgress = () => {
       const sec = Math.floor((Date.now() - startMs) / 1000);
-      const st = sec < 2 ? stages[0] : (sec < (this.aiMode === "deep" ? 26 : 10) ? stages[1] : stages[2]);
-      this._setStatus(`${st} (${sec}s)`, { loading: true });
-    }, 1000);
+      this._setStatus(`${liveStage} (${sec}s)`, { loading: true, cancellable: true });
+    };
+    renderProgress();
+    clearInterval(this._stageTimer);
+    this._stageTimer = setInterval(renderProgress, 1000);
 
     try {
       const res = await this.fsClient.generateAsset("body", editPrompt, {
         mode: this.aiMode,
         customAudio: this.customAudio,
         editAsset: { kind: "body", id: this.linkedAsset.id },
-        sketchContext
+        sketchContext,
+        signal: this._abortCtrl.signal,
+        onProgress: ev => {
+          if (ev?.text) {
+            liveStage = ev.text;
+            renderProgress();
+          }
+        }
       });
+      this._abortCtrl = null;
       clearInterval(this._stageTimer);
       this._setStatus("验收通过，正在热更新预览...", { loading: true });
       await this.onGeneratedBody(res);
@@ -557,9 +588,14 @@ export class SketchShapeModal {
       this._renderCanvas();
       this._renderOverlay();
     } catch (err) {
+      this._abortCtrl = null;
       clearInterval(this._stageTimer);
       this._setBusy(false);
-      this._setStatus(`修改失败：${err.message}`, { error: true });
+      if (err?.cancelled) {
+        this._setStatus("已取消修改", { loading: false, error: false });
+      } else {
+        this._setStatus(`修改失败：${err.message}`, { error: true });
+      }
     }
   }
 

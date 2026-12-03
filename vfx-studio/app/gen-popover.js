@@ -41,9 +41,10 @@ const SVG_SPARK = `<svg viewBox="0 0 16 16" width="13" height="13"><path d="M8 1
 const SVG_GEAR = `<svg viewBox="0 0 16 16" width="13" height="13"><circle cx="8" cy="8" r="2.3" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 2.2v1.5M8 12.3v1.5M2.2 8h1.5M12.3 8h1.5M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>`;
 
 export class GenPopover {
-  constructor({ fsClient, onGenerated, onToast }) {
+  constructor({ fsClient, onGenerated, onOpenAiSettings, onToast }) {
     this.fsClient = fsClient;
     this.onGenerated = onGenerated;
+    this.onOpenAiSettings = onOpenAiSettings || null;
     this.onToast = onToast || (() => {});
 
     this.primary = "shape";
@@ -105,6 +106,7 @@ export class GenPopover {
       <div class="gp-status hidden" id="gp-status">
         <span class="gp-spinner" id="gp-spinner"></span>
         <span class="gp-status-text" id="gp-status-text"></span>
+        <button type="button" id="gp-cancel" class="gp-cancel-btn hidden">取消</button>
       </div>
 
       <div class="gp-settings hidden" id="gp-settings">
@@ -163,6 +165,10 @@ export class GenPopover {
 
     this.el.querySelector("#gp-btn-close").addEventListener("click", () => this.close());
     this.el.querySelector("#gp-btn-settings").addEventListener("click", () => {
+      if (this.onOpenAiSettings) {
+        this.onOpenAiSettings();
+        return;
+      }
       this.settingsOpen = !this.settingsOpen;
       this.el.querySelector("#gp-settings").classList.toggle("hidden", !this.settingsOpen);
       this.el.querySelector("#gp-btn-settings").classList.toggle("active", this.settingsOpen);
@@ -195,6 +201,12 @@ export class GenPopover {
     });
 
     this.el.querySelector("#gp-btn-revert").addEventListener("click", () => this._revertEdit());
+    this.el.querySelector("#gp-cancel").addEventListener("click", () => {
+      if (this._abortCtrl) {
+        this._abortCtrl.abort();
+        this._abortCtrl = null;
+      }
+    });
 
     this.el.querySelectorAll(".gp-seg-btn").forEach(btn => {
       btn.addEventListener("click", () => this._setProviderUi(btn.dataset.prov));
@@ -342,17 +354,20 @@ export class GenPopover {
     }
   }
 
-  _setStatus(text, { loading = false, error = false } = {}) {
+  _setStatus(text, { loading = false, error = false, cancellable = false } = {}) {
     const box = this.el.querySelector("#gp-status");
     const spin = this.el.querySelector("#gp-spinner");
     const lbl = this.el.querySelector("#gp-status-text");
+    const cancelBtn = this.el.querySelector("#gp-cancel");
     if (!text) {
       box.classList.add("hidden");
+      cancelBtn?.classList.add("hidden");
       return;
     }
     box.classList.remove("hidden");
     box.classList.toggle("error", error);
     spin.classList.toggle("hidden", !loading);
+    cancelBtn?.classList.toggle("hidden", !(loading && cancellable));
     lbl.textContent = text;
   }
 
@@ -441,33 +456,34 @@ export class GenPopover {
     btn.disabled = true;
     btn.textContent = isEdit ? "修改中..." : "生成中...";
 
-    const stages = isEdit
-      ? [
-          `[${modeLabel}] 正在索引代码结构与精准定位区块...`,
-          `[${modeLabel}] 正在生成精准局部补丁 (SEARCH/REPLACE)...`,
-          `[${modeLabel}] 正在沙箱实跑 3 帧验收...`
-        ]
-      : [
-          `[${modeLabel}] 正在加载 ${SKILL_LABEL[kind]} 规范与高密度原语...`,
-          `[${modeLabel}] 模型正在锻造特效代码...`,
-          `[${modeLabel}] 正在沙箱实跑 3 帧验收...`
-        ];
     const startMs = Date.now();
-    this._setStatus(`${stages[0]} (0s)`, { loading: true });
-    clearInterval(this._stageTimer);
-    this._stageTimer = setInterval(() => {
+    this._abortCtrl = new AbortController();
+    let liveStage = isEdit
+      ? `[${modeLabel}] 正在连接模型并索引代码区块...`
+      : `[${modeLabel}] 正在加载 ${SKILL_LABEL[kind]} 规范并请求模型...`;
+    const renderProgress = () => {
       const sec = Math.floor((Date.now() - startMs) / 1000);
-      const stageText = sec < 2 ? stages[0] : (sec < (this.mode === "deep" ? 28 : 12) ? stages[1] : stages[2]);
-      this._setStatus(`${stageText} (${sec}s)`, { loading: true });
-    }, 1000);
+      this._setStatus(`${liveStage} (${sec}s)`, { loading: true, cancellable: true });
+    };
+    renderProgress();
+    clearInterval(this._stageTimer);
+    this._stageTimer = setInterval(renderProgress, 1000);
 
     try {
       const supportsAudio = ["body", "texture", "trait", "element"].includes(kind);
       const res = await this.fsClient.generateAsset(kind, prompt, {
         mode: this.mode,
         customAudio: supportsAudio && this.customAudio,
-        editAsset: isEdit ? { kind: this.editAsset.kind, id: this.editAsset.id } : null
+        editAsset: isEdit ? { kind: this.editAsset.kind, id: this.editAsset.id } : null,
+        signal: this._abortCtrl.signal,
+        onProgress: ev => {
+          if (ev?.text) {
+            liveStage = ev.text;
+            renderProgress();
+          }
+        }
       });
+      this._abortCtrl = null;
       clearInterval(this._stageTimer);
       this._setStatus("验收通过，正在热更新画布与预览...", { loading: true });
       await this.onGenerated(res, this.worldPos);
@@ -477,11 +493,16 @@ export class GenPopover {
       btn.textContent = isEdit ? "应用修改" : "生成";
       this.close();
     } catch (err) {
+      this._abortCtrl = null;
       clearInterval(this._stageTimer);
       this.busy = false;
       btn.disabled = false;
       btn.textContent = isEdit ? "应用修改" : "生成";
-      this._setStatus(`${isEdit ? "修改" : "生成"}失败：${err.message}`, { error: true });
+      if (err?.cancelled) {
+        this._setStatus("已取消生成", { loading: false, error: false });
+      } else {
+        this._setStatus(`${isEdit ? "修改" : "生成"}失败：${err.message}`, { error: true });
+      }
     }
   }
 }
