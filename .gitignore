@@ -22,6 +22,7 @@ vfx-studio/projects/
 
 # Exports, Archives & Legacy Prototypes
 out/
+vfx-studio/promo/
 *.zip
 *.skill
 vfx-canvas/

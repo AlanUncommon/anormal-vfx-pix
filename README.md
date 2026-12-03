@@ -55,17 +55,32 @@
 ### 环境要求
 
 - **Node.js >= 20**（项目核心引擎与工作室服务端零 npm 依赖，无需 `npm install`）
-- **ffmpeg**（可选，仅导出 1024×1024 透明高清 MP4 时需要）
+- **ffmpeg**（可选，仅导出 1024×1024 高清 MP4 时需要；PNG 序列帧与 WAV 导出无需 ffmpeg）
 - **AI 生成通道**（可选，以下任选其一）：
   - 本机已安装并登录 `claude` / `codex` / `gemini` CLI；或
   - 在工作室弹窗设置中填写任意 OpenAI 兼容 API（Base URL / API Key / Model）。
 
-### 启动 VFX Studio
+### 环境检查与一键自动适配（Windows / macOS / Linux）
 
 ```bash
 git clone https://github.com/AlanUncommon/anormal-vfx-pix.git
 cd anormal-vfx-pix
-node vfx-studio/server.mjs
+
+# 1. 仅检查环境（Node 版本 / ESM 配置 / 资产完整性 / ffmpeg / AI 通道 / 端口）
+npm run doctor
+
+# 2. 自动补全适配环境（自动创建目录，并通过 winget/scoop/choco/brew 自动安装缺失的 ffmpeg）
+npm run setup
+
+# （可选）若需要同时安装本机 AI CLI，可指定 claude / codex / gemini：
+# node vfx-studio/sdk/cli/vfx.mjs setup --install-cli=claude
+```
+
+### 启动 VFX Studio
+
+```bash
+npm start
+# 或直接运行：node vfx-studio/server.mjs
 ```
 
 启动后浏览器访问：
@@ -87,6 +102,8 @@ http://127.0.0.1:4180/app/
 ```bash
 node vfx-studio/sdk/cli/vfx.mjs validate --all
 ```
+
+更多版本迭代与 Bug 修复记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 

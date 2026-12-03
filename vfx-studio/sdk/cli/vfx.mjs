@@ -2,6 +2,8 @@
 /**
  * VFX Studio SDK Executable CLI (Zero External Dependencies · Node 20+/24+)
  * Commands:
+ *   node vfx.mjs doctor [--fix] [--install-cli=claude|codex|gemini] [--json] — Check environment & auto-install adapters
+ *   node vfx.mjs setup [--install-cli=claude|codex|gemini]                   — Alias for `doctor --fix`
  *   node vfx.mjs list                                       — List registered assets & 10 game VFX categories
  *   node vfx.mjs validate [file.vfx.json | --all]           — Verify SDK audio-visual parity & .vfx.json files
  *   node vfx.mjs render <file.vfx.json|proj.json> <outDir>  — Headless render to lossless PNG sheets + 16-bit WAV + meta.json
@@ -10,6 +12,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import { createRegistry } from "../assets/registry.js";
 import { PIXEL_NODE_TYPES } from "../core/categories.js";
@@ -19,6 +22,7 @@ import { bakeClipAudio, MATERIALS } from "../audio/clip-audio.js";
 import { TRAIT_AUDIO_FX } from "../audio/trait_fx.js";
 import { getElementKit } from "../audio/element_kits.js";
 import { clamp } from "../core/math.js";
+import { runDoctor } from "./doctor.mjs";
 
 function encodePng(w, h, rgba) {
   function crc32(buf) {
@@ -174,9 +178,12 @@ function collectVfxFiles(dir, out = []) {
 
 const [, , cmd, arg1, arg2] = process.argv;
 const reg = createRegistry();
-const sdkRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const sdkRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-if (cmd === "list") {
+if (cmd === "doctor" || cmd === "setup") {
+  const extra = process.argv.slice(3);
+  await runDoctor(cmd === "setup" ? ["--fix", ...extra] : extra);
+} else if (cmd === "list") {
   console.log(JSON.stringify({
     nodeTypes: [...PIXEL_NODE_TYPES],
     textures: reg.list("texture").map(x => ({ id: x.id, name: x.name, material: x.audio?.material })),
@@ -275,7 +282,7 @@ if (cmd === "list") {
     }
     return out;
   };
-  const base = (proj.name || "vfx").replace(/\s+/g, "_");
+  const base = (proj.name || "vfx").replace(/[\\/:*?"<>|\s]+/g, "_");
   fs.writeFileSync(path.join(arg2, `${base}_front.png`), encodePng(W * N, H, stitch(res.frames.map(x => x.front))));
   fs.writeFileSync(path.join(arg2, `${base}_back.png`), encodePng(W * N, H, stitch(res.frames.map(x => x.back))));
   fs.writeFileSync(path.join(arg2, `${base}_sfx.wav`), encodeWav(audio.wetL, audio.wetR));
@@ -293,10 +300,16 @@ if (cmd === "list") {
     ".wav": "audio/wav"
   };
   const server = http.createServer((req, res) => {
-    const clean = (req.url || "/").split("?")[0];
-    const rel = clean === "/" ? "/preview/viewer.html" : clean;
-    const fp = path.resolve(sdkRoot, "." + rel);
-    if (!fp.startsWith(sdkRoot) || !fs.existsSync(fp) || fs.statSync(fp).isDirectory()) {
+    let clean = "/";
+    try {
+      clean = decodeURIComponent((req.url || "/").split("?")[0]);
+    } catch {
+      res.writeHead(400); res.end("Bad request"); return;
+    }
+    const rel = (clean === "/" ? "preview/viewer.html" : clean.replace(/^\/+/, ""));
+    const fp = path.resolve(sdkRoot, rel);
+    const relCheck = path.relative(sdkRoot, fp);
+    if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck) || !fs.existsSync(fp) || fs.statSync(fp).isDirectory()) {
       res.writeHead(404); res.end("Not found"); return;
     }
     res.writeHead(200, { "Content-Type": MIME[path.extname(fp).toLowerCase()] || "application/octet-stream" });
@@ -306,5 +319,5 @@ if (cmd === "list") {
     console.log(`VFX SDK Previewer running at: http://127.0.0.1:${port}/preview/viewer.html`);
   });
 } else {
-  console.log("VFX Studio SDK CLI — commands: list | validate [file.vfx.json|--all] | render <file.vfx.json|proj.json> <outDir> | preview [port]");
+  console.log("VFX Studio SDK CLI — commands: doctor [--fix] | setup | list | validate [file.vfx.json|--all] | render <file.vfx.json|proj.json> <outDir> | preview [port]");
 }
