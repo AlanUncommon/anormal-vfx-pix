@@ -698,9 +698,43 @@ ${spec.skeleton}
 }
 
 export function isReasoningModelName(modelName) {
-  return /(?:reasoner|deepseek-flash|deepseek-v3\.2|\br1\b|\bo[134](?:[-_.]|$)|\bgpt-5(?:[-_.]|$)|thinking|qwq|qwen3|glm-z1|glm-4\.[5-9]|gemini-2\.5|gemini-3|claude-(?:3[-.]7|sonnet-4|opus-4)|minimax-m1|doubao-seed)/i.test(
+  return /(?:reasoner|deepseek-flash|deepseek-v3\.2|\br1\b|\bo[134](?:[-_.]|$)|\bgpt-5(?:[-_.]|$)|thinking|qwq|qwen3|glm-z1|glm-4\.[5-9]|gemini-2\.5|gemini-3|claude-(?:3[-.]7|sonnet-4|opus-4)|minimax-m\d|kimi-k2|doubao-seed)/i.test(
     String(modelName || "")
   );
+}
+
+function appendThinkingCap(prev, chunk, maxChars = 12000) {
+  if (!chunk) return prev;
+  const merged = prev + chunk;
+  return merged.length > maxChars ? merged.slice(-maxChars) : merged;
+}
+
+export function buildThinkingHandoffMessage(thinkingText) {
+  const clean = String(thinkingText || "").trim();
+  const excerpt = clean.length > 3600
+    ? `${clean.slice(0, 1200)}\n...\n${clean.slice(-2400)}`
+    : clean;
+  return [
+    "You have ALREADY finished designing the full visual choreography and math below. Do NOT rethink, restart, or repeat any analysis.",
+    "Immediately translate your finalized design notes into the exact runnable output requested in the system prompt (a single closed ```js ... ``` or ```json ... ``` code block):",
+    "",
+    "<finalized_design_notes>",
+    excerpt,
+    "</finalized_design_notes>"
+  ].join("\n");
+}
+
+function shouldTriggerThinkingHandoff({ mode, contentLen, reasoningLen, thinkingStartMs, nowMs, maxThinkingChars, maxThinkingMs }) {
+  if (contentLen > 0 || reasoningLen <= 0 || !thinkingStartMs) return false;
+  const elapsed = nowMs - thinkingStartMs;
+  const charHardCap = maxThinkingChars ?? (mode === "deep" ? 7000 : 3500);
+  const timeHardCap = maxThinkingMs ?? (mode === "deep" ? 75000 : 35000);
+  const softCharCap = Math.round(charHardCap * 0.72);
+  const softTimeCap = Math.round(timeHardCap * 0.60);
+  if (reasoningLen >= charHardCap) return true;
+  if (elapsed >= timeHardCap && reasoningLen >= 400) return true;
+  if (reasoningLen >= softCharCap && elapsed >= softTimeCap) return true;
+  return false;
 }
 
 function pickInitialMaxTokens(modelName, mode, maxTokensOverride) {
@@ -733,16 +767,30 @@ export function spliceContinuation(prev, next) {
   return prev + tail;
 }
 
-async function readOpenAiStreamOrJson(res, { idleTimeoutMs = 90000, controller, onProgress } = {}) {
+async function readOpenAiStreamOrJson(
+  res,
+  {
+    idleTimeoutMs = 90000,
+    controller,
+    userSignal = null,
+    onProgress,
+    mode = "fast",
+    allowThinkingHandoff = true,
+    maxThinkingChars = null,
+    maxThinkingMs = null
+  } = {}
+) {
   const ct = String(res.headers.get("content-type") || "").toLowerCase();
   if (ct.includes("application/json")) {
     const data = await res.json().catch(() => ({}));
     if (data?.error?.message) throw new Error(data.error.message);
     const choice = data?.choices?.[0];
     const msg = choice?.message || {};
+    const thinkingText = String(msg.reasoning_content || msg.reasoning || "");
     return {
       content: typeof msg.content === "string" ? msg.content : "",
-      reasoningLen: String(msg.reasoning_content || msg.reasoning || "").length,
+      thinkingText,
+      reasoningLen: thinkingText.length,
       finishReason: choice?.finish_reason || null
     };
   }
@@ -751,9 +799,11 @@ async function readOpenAiStreamOrJson(res, { idleTimeoutMs = 90000, controller, 
     const text = await res.text();
     const data = JSON.parse(text);
     const choice = data?.choices?.[0];
+    const thinkingText = String(choice?.message?.reasoning_content || choice?.message?.reasoning || "");
     return {
       content: typeof choice?.message?.content === "string" ? choice.message.content : "",
-      reasoningLen: String(choice?.message?.reasoning_content || "").length,
+      thinkingText,
+      reasoningLen: thinkingText.length,
       finishReason: choice?.finish_reason || null
     };
   }
@@ -764,7 +814,9 @@ async function readOpenAiStreamOrJson(res, { idleTimeoutMs = 90000, controller, 
   let rawAll = "";
   let sawDataLine = false;
   let content = "";
+  let thinkingText = "";
   let reasoningLen = 0;
+  let thinkingStartMs = 0;
   let finishReason = null;
   let idleTimedOut = false;
   let idleTimer = null;
@@ -812,7 +864,7 @@ async function readOpenAiStreamOrJson(res, { idleTimeoutMs = 90000, controller, 
         if (payload === "[DONE]") {
           clearTimeout(idleTimer);
           try { reader.cancel(); } catch {}
-          return { content, reasoningLen, finishReason };
+          return { content, thinkingText, reasoningLen, finishReason };
         }
         let parsed = null;
         try { parsed = JSON.parse(payload); } catch { continue; }
@@ -825,9 +877,31 @@ async function readOpenAiStreamOrJson(res, { idleTimeoutMs = 90000, controller, 
         if (typeof delta.content === "string") content += delta.content;
         else if (!content && typeof choice.message?.content === "string") content = choice.message.content;
         const rChunk = delta.reasoning_content || delta.reasoning;
-        if (typeof rChunk === "string") reasoningLen += rChunk.length;
+        if (typeof rChunk === "string" && rChunk.length > 0) {
+          if (!thinkingStartMs) thinkingStartMs = Date.now();
+          reasoningLen += rChunk.length;
+          thinkingText = appendThinkingCap(thinkingText, rChunk);
+        }
         if (choice.finish_reason) finishReason = choice.finish_reason;
         emitStreamProgress(false);
+
+        if (
+          allowThinkingHandoff &&
+          shouldTriggerThinkingHandoff({
+            mode,
+            contentLen: content.length,
+            reasoningLen,
+            thinkingStartMs,
+            nowMs: Date.now(),
+            maxThinkingChars,
+            maxThinkingMs
+          })
+        ) {
+          clearTimeout(idleTimer);
+          try { reader.cancel(); } catch {}
+          try { controller?.abort(); } catch {}
+          return { content: "", thinkingText, reasoningLen, finishReason: "thinking_handoff" };
+        }
       }
     }
     const tail = decoder.decode();
@@ -849,17 +923,26 @@ async function readOpenAiStreamOrJson(res, { idleTimeoutMs = 90000, controller, 
         const data = JSON.parse(rawAll);
         if (data?.error?.message) throw new Error(data.error.message);
         const choice = data?.choices?.[0];
+        const fallbackThinking = String(choice?.message?.reasoning_content || choice?.message?.reasoning || "");
         return {
           content: typeof choice?.message?.content === "string" ? choice.message.content : "",
-          reasoningLen: String(choice?.message?.reasoning_content || "").length,
+          thinkingText: fallbackThinking,
+          reasoningLen: fallbackThinking.length,
           finishReason: choice?.finish_reason || null
         };
       } catch (e) {
         if (e?.message && !/JSON/i.test(e.message)) throw e;
       }
     }
-    return { content, reasoningLen, finishReason };
+    return { content, thinkingText, reasoningLen, finishReason };
   } catch (err) {
+    if (userSignal?.aborted) throw makeCancelledError();
+    if (content.trim().length >= 160) {
+      return { content, thinkingText, reasoningLen, finishReason: "length", salvagedTimeout: true };
+    }
+    if (allowThinkingHandoff && !content.trim() && thinkingText.trim().length >= 400) {
+      return { content: "", thinkingText, reasoningLen, finishReason: "thinking_handoff", salvagedTimeout: true };
+    }
     if (idleTimedOut) {
       const e = new Error(`上游模型响应空闲超时 (${Math.round(idleTimeoutMs / 1000)}s 无数据回传)`);
       e.code = "STREAM_IDLE_TIMEOUT";
@@ -875,7 +958,18 @@ async function singleOpenAiChatTurn(
   cfg,
   system,
   messages,
-  { mode = "fast", maxTokensOverride = null, timeoutMs = 240000, maxNetTries = 3, onProgress, signal = null } = {}
+  {
+    mode = "fast",
+    maxTokensOverride = null,
+    timeoutMs = 150000,
+    maxNetTries = 3,
+    onProgress,
+    signal = null,
+    thinkingOverride = null,
+    allowThinkingHandoff = true,
+    maxThinkingChars = null,
+    maxThinkingMs = null
+  } = {}
 ) {
   throwIfAborted(signal);
   const apiKey = String(cfg.apiKey || "").trim().replace(/^Bearer\s+/i, "");
@@ -887,15 +981,17 @@ async function singleOpenAiChatTurn(
   const url = normalizeChatCompletionsUrl(cfg.baseUrl);
   const model = String(cfg.model || "gpt-4o-mini").trim();
   const isReasoner = isReasoningModelName(model);
+  const forceDisableThinking = thinkingOverride === "disabled";
 
-  // Vendor-specific fast-mode thinking controls (~2-4x faster; auto-dropped cleanly if gateway returns HTTP 400)
-  const disableThinkingObj = mode === "fast" && (
+  // Vendor-specific fast-mode / handoff thinking controls (~2-4x faster; auto-dropped cleanly if gateway returns HTTP 400)
+  const disableThinkingObj = (mode === "fast" || forceDisableThinking) && (
     ((/deepseek\.com/i.test(url) || /deepseek-flash|deepseek-v3/i.test(model)) && !/reasoner/i.test(model))
     || (/bigmodel\.cn/i.test(url) && /glm-4\.[5-9]/i.test(model))
-    || /glm-4\.[5-9]/i.test(model)
+    || /glm-4\.[5-9]|minimax-m\d/i.test(model)
+    || forceDisableThinking
   );
-  const disableQwenThinking = mode === "fast" && /\bqwen3/i.test(model);
-  const useLowReasoningEffort = mode === "fast" && !disableThinkingObj && !disableQwenThinking
+  const disableQwenThinking = (mode === "fast" || forceDisableThinking) && /\bqwen3/i.test(model);
+  const useLowReasoningEffort = (mode === "fast" || forceDisableThinking) && !disableThinkingObj && !disableQwenThinking
     && /\b(?:o[34](?:[-_.]|$)|gpt-5(?:[-_.]|$)|gemini-2\.5|gemini-3)/i.test(model);
 
   let useStream = true;
@@ -1018,22 +1114,33 @@ async function singleOpenAiChatTurn(
         throw err;
       }
 
-      return await readOpenAiStreamOrJson(res, { idleTimeoutMs: Math.min(90000, timeoutMs), controller: linked.controller, onProgress });
+      return await readOpenAiStreamOrJson(res, {
+        idleTimeoutMs: Math.min(90000, timeoutMs),
+        controller: linked.controller,
+        userSignal: signal,
+        onProgress,
+        mode,
+        allowThinkingHandoff,
+        maxThinkingChars,
+        maxThinkingMs
+      });
     } catch (err) {
-      if (signal?.aborted) throw makeCancelledError();
+      if (signal?.aborted || err?.code === "CANCELLED") throw makeCancelledError();
       if (err?.nonRetryable) throw err;
       const isAbort = err?.name === "AbortError" && err?.code !== "STREAM_IDLE_TIMEOUT";
+      const isStreamIdle = err?.code === "STREAM_IDLE_TIMEOUT";
       const code = err?.cause?.code || err?.code || "";
       lastErr = isAbort
         ? new Error(`上游 API 响应超时 (${Math.round(timeoutMs / 1000)}s)`)
-        : new Error(`网络/流式连接中断 (${code || err?.message || "fetch failed"})`);
-      if (netTry < maxNetTries) {
+        : (isStreamIdle ? err : new Error(`网络/流式连接中断 (${code || err?.message || "fetch failed"})`));
+      // Do NOT silently repeat a full 150s timeout 3x inside the inner network loop (prevents 500s+ stalls)
+      if (!isAbort && !isStreamIdle && netTry < maxNetTries) {
         const delay = 800 * netTry + Math.floor(Math.random() * 400);
         await sleepAbortable(delay, signal);
         continue;
       }
       throw new Error(
-        maxNetTries > 1
+        (!isAbort && !isStreamIdle && maxNetTries > 1)
           ? `${lastErr.message}，已自动重试 ${maxNetTries} 次，请检查网络或中转网关稳定性`
           : lastErr.message
       );
@@ -1044,26 +1151,59 @@ async function singleOpenAiChatTurn(
   throw lastErr || new Error("网络请求失败，请重试");
 }
 
-async function callOpenAiCompatible(
+export async function callOpenAiCompatible(
   cfg,
   system,
   messages,
-  { mode = "fast", maxTokensOverride = null, allowContinue = true, onProgress, signal = null } = {}
+  { mode = "fast", maxTokensOverride = null, allowContinue = true, onProgress, signal = null, maxThinkingChars = null, maxThinkingMs = null } = {}
 ) {
   const workingMsgs = [...messages];
   let accumulated = "";
   let finishReason = null;
   let reasoningLen = 0;
+  let handedOff = false;
+  let forceDisableThinking = false;
   const maxContinues = allowContinue ? 2 : 0;
 
   for (let cont = 0; cont <= maxContinues; cont++) {
     throwIfAborted(signal);
     if (cont > 0) onProgress?.({ stage: "continue", round: cont });
-    const turn = await singleOpenAiChatTurn(cfg, system, workingMsgs, { mode, maxTokensOverride, onProgress, signal });
+    const turn = await singleOpenAiChatTurn(cfg, system, workingMsgs, {
+      mode: forceDisableThinking ? "fast" : mode,
+      maxTokensOverride,
+      onProgress,
+      signal,
+      thinkingOverride: forceDisableThinking ? "disabled" : null,
+      allowThinkingHandoff: !handedOff,
+      maxThinkingChars,
+      maxThinkingMs
+    });
     reasoningLen += turn.reasoningLen || 0;
     finishReason = turn.finishReason;
 
-    if (cont === 0) {
+    // Zero-waste Thinking-to-Code Handoff: preserve everything the model thought & switch straight to code output!
+    if (
+      !accumulated.trim() &&
+      !(turn.content || "").trim() &&
+      turn.thinkingText?.trim() &&
+      !handedOff &&
+      (finishReason === "thinking_handoff" || finishReason === "length" || finishReason === "stop" || !finishReason)
+    ) {
+      handedOff = true;
+      forceDisableThinking = true;
+      onProgress?.({ stage: "handoff", chars: reasoningLen });
+      const handoffText = buildThinkingHandoffMessage(turn.thinkingText);
+      const lastMsg = workingMsgs[workingMsgs.length - 1];
+      if (lastMsg?.role === "user") {
+        workingMsgs[workingMsgs.length - 1] = { role: "user", content: `${lastMsg.content}\n\n${handoffText}` };
+      } else {
+        workingMsgs.push({ role: "user", content: handoffText });
+      }
+      cont = -1; // Handoff consumes its own code-emission phase without stealing continuation rounds
+      continue;
+    }
+
+    if (!accumulated) {
       accumulated = turn.content || "";
     } else if (turn.content) {
       accumulated = spliceContinuation(accumulated, turn.content);
@@ -1071,7 +1211,6 @@ async function callOpenAiCompatible(
 
     if (finishReason !== "length") break;
 
-    // Truncated BEFORE emitting any visible content -> thinking consumed the entire token cap
     if (!accumulated.trim()) {
       const err = new Error("模型思考过程耗尽了输出额度（未输出代码），正在切换精简提示重试");
       err.code = "REASONING_EXHAUSTED";
@@ -1112,31 +1251,49 @@ export function normalizeAnthropicMessagesUrl(baseUrl) {
 }
 
 function extractAnthropicTextBlocks(contentArr) {
-  if (!Array.isArray(contentArr)) return { content: typeof contentArr === "string" ? contentArr : "", reasoningLen: 0 };
+  if (!Array.isArray(contentArr)) {
+    return { content: typeof contentArr === "string" ? contentArr : "", thinkingText: "", reasoningLen: 0 };
+  }
   let content = "";
+  let thinkingText = "";
   let reasoningLen = 0;
   for (const blk of contentArr) {
     if (!blk || typeof blk !== "object") continue;
     if (blk.type === "text" && typeof blk.text === "string") content += blk.text;
-    else if (blk.type === "thinking" && typeof blk.thinking === "string") reasoningLen += blk.thinking.length;
+    else if (blk.type === "thinking" && typeof blk.thinking === "string") {
+      reasoningLen += blk.thinking.length;
+      thinkingText = appendThinkingCap(thinkingText, blk.thinking);
+    }
   }
-  return { content, reasoningLen };
+  return { content, thinkingText, reasoningLen };
 }
 
-async function readAnthropicStreamOrJson(res, { idleTimeoutMs = 90000, controller, onProgress } = {}) {
+async function readAnthropicStreamOrJson(
+  res,
+  {
+    idleTimeoutMs = 90000,
+    controller,
+    userSignal = null,
+    onProgress,
+    mode = "fast",
+    allowThinkingHandoff = true,
+    maxThinkingChars = null,
+    maxThinkingMs = null
+  } = {}
+) {
   const ct = String(res.headers.get("content-type") || "").toLowerCase();
   if (ct.includes("application/json")) {
     const data = await res.json().catch(() => ({}));
     if (data?.error?.message) throw new Error(data.error.message);
-    const { content, reasoningLen } = extractAnthropicTextBlocks(data?.content);
-    return { content, reasoningLen, stopReason: data?.stop_reason || null, model: data?.model || "" };
+    const { content, thinkingText, reasoningLen } = extractAnthropicTextBlocks(data?.content);
+    return { content, thinkingText, reasoningLen, stopReason: data?.stop_reason || null, model: data?.model || "" };
   }
 
   if (!res.body || typeof res.body.getReader !== "function") {
     const data = JSON.parse(await res.text());
     if (data?.error?.message) throw new Error(data.error.message);
-    const { content, reasoningLen } = extractAnthropicTextBlocks(data?.content);
-    return { content, reasoningLen, stopReason: data?.stop_reason || null, model: data?.model || "" };
+    const { content, thinkingText, reasoningLen } = extractAnthropicTextBlocks(data?.content);
+    return { content, thinkingText, reasoningLen, stopReason: data?.stop_reason || null, model: data?.model || "" };
   }
 
   const reader = res.body.getReader();
@@ -1145,7 +1302,9 @@ async function readAnthropicStreamOrJson(res, { idleTimeoutMs = 90000, controlle
   let rawAll = "";
   let sawDataLine = false;
   let content = "";
+  let thinkingText = "";
   let reasoningLen = 0;
+  let thinkingStartMs = 0;
   let stopReason = null;
   let respModel = "";
   let idleTimedOut = false;
@@ -1201,17 +1360,47 @@ async function readAnthropicStreamOrJson(res, { idleTimeoutMs = 90000, controlle
         } else if (ev?.type === "content_block_delta") {
           const d = ev.delta || {};
           if (d.type === "text_delta" && typeof d.text === "string") content += d.text;
-          else if (d.type === "thinking_delta" && typeof d.thinking === "string") reasoningLen += d.thinking.length;
+          else if (d.type === "thinking_delta" && typeof d.thinking === "string" && d.thinking.length > 0) {
+            if (!thinkingStartMs) thinkingStartMs = Date.now();
+            reasoningLen += d.thinking.length;
+            thinkingText = appendThinkingCap(thinkingText, d.thinking);
+          }
           emitStreamProgress();
-        } else if (ev?.type === "content_block_start" && ev?.content_block?.type === "text" && ev.content_block.text) {
-          content += ev.content_block.text;
-          emitStreamProgress();
+        } else if (ev?.type === "content_block_start") {
+          const cb = ev.content_block;
+          if (cb?.type === "text" && cb.text) {
+            content += cb.text;
+            emitStreamProgress();
+          } else if (cb?.type === "thinking" && typeof cb.thinking === "string" && cb.thinking.length > 0) {
+            if (!thinkingStartMs) thinkingStartMs = Date.now();
+            reasoningLen += cb.thinking.length;
+            thinkingText = appendThinkingCap(thinkingText, cb.thinking);
+            emitStreamProgress();
+          }
         } else if (ev?.type === "message_delta") {
           if (ev?.delta?.stop_reason) stopReason = ev.delta.stop_reason;
         } else if (ev?.type === "message_stop") {
           clearTimeout(idleTimer);
           try { reader.cancel(); } catch {}
-          return { content, reasoningLen, stopReason, model: respModel };
+          return { content, thinkingText, reasoningLen, stopReason, model: respModel };
+        }
+
+        if (
+          allowThinkingHandoff &&
+          shouldTriggerThinkingHandoff({
+            mode,
+            contentLen: content.length,
+            reasoningLen,
+            thinkingStartMs,
+            nowMs: Date.now(),
+            maxThinkingChars,
+            maxThinkingMs
+          })
+        ) {
+          clearTimeout(idleTimer);
+          try { reader.cancel(); } catch {}
+          try { controller?.abort(); } catch {}
+          return { content: "", thinkingText, reasoningLen, stopReason: "thinking_handoff", model: respModel };
         }
       }
     }
@@ -1222,6 +1411,7 @@ async function readAnthropicStreamOrJson(res, { idleTimeoutMs = 90000, controlle
         const extracted = extractAnthropicTextBlocks(data?.content);
         return {
           content: extracted.content,
+          thinkingText: extracted.thinkingText,
           reasoningLen: extracted.reasoningLen,
           stopReason: data?.stop_reason || null,
           model: data?.model || ""
@@ -1230,8 +1420,16 @@ async function readAnthropicStreamOrJson(res, { idleTimeoutMs = 90000, controlle
         if (e?.message && !/JSON/i.test(e.message)) throw e;
       }
     }
-    return { content, reasoningLen, stopReason, model: respModel };
+    return { content, thinkingText, reasoningLen, stopReason, model: respModel };
   } catch (err) {
+    if (userSignal?.aborted) throw makeCancelledError();
+    // Zero-waste salvage: preserve already-streamed code or thinking design notes instead of discarding!
+    if (content.trim().length >= 160) {
+      return { content, thinkingText, reasoningLen, stopReason: "max_tokens", model: respModel, salvagedTimeout: true };
+    }
+    if (allowThinkingHandoff && !content.trim() && thinkingText.trim().length >= 400) {
+      return { content: "", thinkingText, reasoningLen, stopReason: "thinking_handoff", model: respModel, salvagedTimeout: true };
+    }
     if (idleTimedOut) {
       const e = new Error(`Anthropic 兼容 API 响应空闲超时 (${Math.round(idleTimeoutMs / 1000)}s 无数据回传)`);
       e.code = "STREAM_IDLE_TIMEOUT";
@@ -1247,7 +1445,18 @@ async function singleAnthropicTurn(
   cfg,
   system,
   messages,
-  { mode = "fast", maxTokensOverride = null, timeoutMs = 240000, maxNetTries = 3, onProgress, signal = null } = {}
+  {
+    mode = "fast",
+    maxTokensOverride = null,
+    timeoutMs = 150000,
+    maxNetTries = 3,
+    onProgress,
+    signal = null,
+    thinkingOverride = null,
+    allowThinkingHandoff = true,
+    maxThinkingChars = null,
+    maxThinkingMs = null
+  } = {}
 ) {
   throwIfAborted(signal);
   const apiKey = String(cfg.anthropicApiKey || "").trim().replace(/^Bearer\s+/i, "");
@@ -1259,6 +1468,7 @@ async function singleAnthropicTurn(
   const url = normalizeAnthropicMessagesUrl(cfg.anthropicBaseUrl);
   const model = String(cfg.anthropicModel || "claude-sonnet-4-20250514").trim();
   const version = String(cfg.anthropicVersion || "2023-06-01").trim() || "2023-06-01";
+  const isReasoner = isReasoningModelName(model);
 
   // Anthropic messages must start with user and avoid consecutive same-role messages
   const cleanMsgs = [];
@@ -1273,13 +1483,27 @@ async function singleAnthropicTurn(
   }
 
   let useStream = true;
+  const isProbe = Boolean(maxTokensOverride && maxTokensOverride <= 256);
+  let thinkingOpt = null;
+  if (thinkingOverride === "disabled" || isProbe || mode === "fast") {
+    thinkingOpt = { type: "disabled" };
+  } else if (mode === "deep" && isReasoner) {
+    // Cap thinking budget so reasoning models (MiniMax-M4 / Claude / GLM / DeepSeek) never starve code output!
+    thinkingOpt = { type: "enabled", budget_tokens: thinkingOverride === "compact" ? 1024 : 2048 };
+  }
+
   let tokenLimit = maxTokensOverride || (mode === "deep" ? 16384 : 8192);
-  let includeTemp = !isReasoningModelName(model);
+  if (thinkingOpt?.type === "enabled") {
+    tokenLimit = Math.max(tokenLimit, thinkingOpt.budget_tokens + 12288);
+  }
+  // Anthropic API forbids custom temperature when extended thinking is enabled
+  let includeTemp = thinkingOpt?.type !== "enabled" && (!isReasoner || thinkingOpt?.type === "disabled");
   let useBearerHeader = false;
   let adaptCount = 0;
 
   let lastErr = null;
   for (let netTry = 1; netTry <= maxNetTries; netTry++) {
+    throwIfAborted(signal);
     const payload = {
       model,
       max_tokens: tokenLimit,
@@ -1288,6 +1512,7 @@ async function singleAnthropicTurn(
       messages: cleanMsgs
     };
     if (includeTemp) payload.temperature = 0.4;
+    if (thinkingOpt) payload.thinking = thinkingOpt;
 
     const headers = {
       "Content-Type": "application/json",
@@ -1325,12 +1550,28 @@ async function singleAnthropicTurn(
           continue;
         }
 
-        if (status === 400 && adaptCount < 3) {
+        if (status === 400 && adaptCount < 5) {
           let adapted = false;
+          if (/thinking|budget_tokens/i.test(apiMsg) && thinkingOpt) {
+            const minBudget = apiMsg.match(/(?:at least|>=|minimum)[^0-9]*(\d{3,5})/i);
+            const maxBudget = apiMsg.match(/(?:at most|<=|maximum|less than)[^0-9]*(\d{3,5})/i);
+            if (thinkingOpt.type === "enabled" && minBudget && Number(minBudget[1]) > thinkingOpt.budget_tokens && Number(minBudget[1]) <= 4096) {
+              thinkingOpt = { type: "enabled", budget_tokens: Number(minBudget[1]) };
+              tokenLimit = Math.max(tokenLimit, thinkingOpt.budget_tokens + 8192);
+            } else if (thinkingOpt.type === "enabled" && maxBudget && Number(maxBudget[1]) >= 1024 && Number(maxBudget[1]) < thinkingOpt.budget_tokens) {
+              thinkingOpt = { type: "enabled", budget_tokens: Number(maxBudget[1]) };
+            } else {
+              thinkingOpt = null;
+            }
+            adapted = true;
+          }
           if (/max_tokens/i.test(apiMsg) && tokenLimit > 4096) {
             const capMatch = apiMsg.match(/(?:<=|maximum(?:\s+allowed)?(?:\s+is)?|at most|must be less than or equal to|range[^0-9]*\d+\s*,\s*|limit[^0-9]*)\s*(\d{3,6})/i);
             const parsedCap = capMatch ? Number(capMatch[1]) : 0;
             tokenLimit = parsedCap >= 1024 && parsedCap < tokenLimit ? parsedCap : 8192;
+            if (thinkingOpt?.type === "enabled" && thinkingOpt.budget_tokens >= tokenLimit - 1024) {
+              thinkingOpt = tokenLimit >= 4096 ? { type: "enabled", budget_tokens: 1024 } : null;
+            }
             adapted = true;
           }
           if (/temperature/i.test(apiMsg) && includeTemp) {
@@ -1375,22 +1616,33 @@ async function singleAnthropicTurn(
         throw err;
       }
 
-      return await readAnthropicStreamOrJson(res, { idleTimeoutMs: Math.min(90000, timeoutMs), controller: linked.controller, onProgress });
+      return await readAnthropicStreamOrJson(res, {
+        idleTimeoutMs: Math.min(90000, timeoutMs),
+        controller: linked.controller,
+        userSignal: signal,
+        onProgress,
+        mode,
+        allowThinkingHandoff,
+        maxThinkingChars,
+        maxThinkingMs
+      });
     } catch (err) {
-      if (signal?.aborted) throw makeCancelledError();
+      if (signal?.aborted || err?.code === "CANCELLED") throw makeCancelledError();
       if (err?.nonRetryable) throw err;
       const isAbort = err?.name === "AbortError" && err?.code !== "STREAM_IDLE_TIMEOUT";
+      const isStreamIdle = err?.code === "STREAM_IDLE_TIMEOUT";
       const code = err?.cause?.code || err?.code || "";
       lastErr = isAbort
         ? new Error(`Anthropic API 响应超时 (${Math.round(timeoutMs / 1000)}s)`)
-        : new Error(`网络/流式连接中断 (${code || err?.message || "fetch failed"})`);
-      if (netTry < maxNetTries) {
+        : (isStreamIdle ? err : new Error(`网络/流式连接中断 (${code || err?.message || "fetch failed"})`));
+      // Never silently multiply a full turn timeout by 3x inside the inner network retry loop
+      if (!isAbort && !isStreamIdle && netTry < maxNetTries) {
         const delay = 800 * netTry + Math.floor(Math.random() * 400);
         await sleepAbortable(delay, signal);
         continue;
       }
       throw new Error(
-        maxNetTries > 1
+        (!isAbort && !isStreamIdle && maxNetTries > 1)
           ? `${lastErr.message}，已自动重试 ${maxNetTries} 次，请检查网络或中转网关稳定性`
           : lastErr.message
       );
@@ -1401,26 +1653,59 @@ async function singleAnthropicTurn(
   throw lastErr || new Error("Anthropic 网络请求失败，请重试");
 }
 
-async function callAnthropicCompatible(
+export async function callAnthropicCompatible(
   cfg,
   system,
   messages,
-  { mode = "fast", maxTokensOverride = null, allowContinue = true, onProgress, signal = null } = {}
+  { mode = "fast", maxTokensOverride = null, allowContinue = true, onProgress, signal = null, maxThinkingChars = null, maxThinkingMs = null } = {}
 ) {
   const workingMsgs = [...messages];
   let accumulated = "";
   let stopReason = null;
   let reasoningLen = 0;
+  let handedOff = false;
+  let forceDisableThinking = false;
   const maxContinues = allowContinue ? 2 : 0;
 
   for (let cont = 0; cont <= maxContinues; cont++) {
     throwIfAborted(signal);
     if (cont > 0) onProgress?.({ stage: "continue", round: cont });
-    const turn = await singleAnthropicTurn(cfg, system, workingMsgs, { mode, maxTokensOverride, onProgress, signal });
+    const turn = await singleAnthropicTurn(cfg, system, workingMsgs, {
+      mode: forceDisableThinking ? "fast" : mode,
+      maxTokensOverride,
+      onProgress,
+      signal,
+      thinkingOverride: forceDisableThinking ? "disabled" : null,
+      allowThinkingHandoff: !handedOff,
+      maxThinkingChars,
+      maxThinkingMs
+    });
     reasoningLen += turn.reasoningLen || 0;
     stopReason = turn.stopReason;
 
-    if (cont === 0) {
+    // Zero-waste Thinking-to-Code Handoff: preserve the model's already-completed reasoning & jump straight to code!
+    if (
+      !accumulated.trim() &&
+      !(turn.content || "").trim() &&
+      turn.thinkingText?.trim() &&
+      !handedOff &&
+      (stopReason === "thinking_handoff" || stopReason === "max_tokens" || stopReason === "end_turn" || !stopReason)
+    ) {
+      handedOff = true;
+      forceDisableThinking = true;
+      onProgress?.({ stage: "handoff", chars: reasoningLen });
+      const handoffText = buildThinkingHandoffMessage(turn.thinkingText);
+      const lastMsg = workingMsgs[workingMsgs.length - 1];
+      if (lastMsg?.role === "user") {
+        workingMsgs[workingMsgs.length - 1] = { role: "user", content: `${lastMsg.content}\n\n${handoffText}` };
+      } else {
+        workingMsgs.push({ role: "user", content: handoffText });
+      }
+      cont = -1; // Handoff gets its full code-emission & continuation budget
+      continue;
+    }
+
+    if (!accumulated) {
       accumulated = turn.content || "";
     } else if (turn.content) {
       accumulated = spliceContinuation(accumulated, turn.content);
@@ -1794,6 +2079,8 @@ function makeProgressEmitter(onProgress, cfg, mode) {
         text = `[${modeTag}] 等待 ${model} 响应${tryStr}...`;
       } else if (ev.stage === "thinking") {
         text = `[${modeTag}] ${model} 思考中 (${ev.chars} 字符)...`;
+      } else if (ev.stage === "handoff") {
+        text = `[${modeTag}] 已保留思考方案 (${ev.chars || 0} 字符)，正在直接生成代码...`;
       } else if (ev.stage === "streaming") {
         text = `[${modeTag}] 正在接收代码 (${ev.chars} 字符)...`;
       } else if (ev.stage === "continue") {
@@ -1801,7 +2088,7 @@ function makeProgressEmitter(onProgress, cfg, mode) {
       } else if (ev.stage === "safety") {
         text = `[${modeTag}] 正在静态安全检查...`;
       } else if (ev.stage === "sandbox") {
-        text = `[${modeTag}] 正在沙箱实跑 3 帧验收...`;
+        text = `[${modeTag}] 正在沙箱实跑 5 帧验收...`;
       } else if (ev.stage === "retry") {
         text = `[${modeTag}] 第 ${ev.attempt} 次未通过 (${String(ev.reason || "").slice(0, 36)})，自动重试...`;
       }

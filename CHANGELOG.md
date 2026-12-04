@@ -6,6 +6,12 @@
 
 ## 2026-12-04
 
+### 22:42 — 修复 Anthropic 兼容通道无止境思考卡顿，新增「零浪费思考接力」与预算控制
+- **修复**：`vfx-studio/ai/generator.mjs` 为 Anthropic 兼容通道补齐 `thinking` 思考预算控制：快速模式、连通性测试与思考接力轮次自动下发 `thinking: { type: "disabled" }`；深度模式针对推理模型下发 `thinking: { type: "enabled", budget_tokens: 2048 }`（自动满足 `max_tokens > budget_tokens` 并按 Anthropic 规范省略 `temperature`），遇到不兼容中转站返回 `HTTP 400` 时自动解析上下限或剔除 `thinking` 字段无缝重试。
+- **修复**：扩展 `isReasoningModelName()`，将 `MiniMax-M2/M4`（`minimax-m\d`）与 `Kimi-K2` 纳入推理模型识别。
+- **新增**：OpenAI 与 Anthropic 兼容通道全链路实装「零浪费思考接力（Thinking-to-Code Handoff）」与超时内容抢救机制：当模型纯思考超长（深度模式约 7000 字符 / 75s，快速模式约 3500 字符 / 35s）、思考耗尽 `max_tokens` 或流式超时断连时，不再直接取消并丢弃已等待的推理过程，而是保留已生成的思考笔记（`<finalized_design_notes>`）自动切入禁思考代码直出轮次（若已收到部分代码则自动断点续写），并在前端进度条实时提示「已保留思考方案，正在直接生成代码」。
+- **修复**：`singleAnthropicTurn` 与 `singleOpenAiChatTurn` 不再在内层网络重试循环中对单轮总超时（`AbortError`）或流式空闲超时静默重复 3 次（此前会将单轮 240s 放大为 500s–720s 假死），同时将单轮默认上限收敛至 `150s`。
+
 ### 16:03 — 修复 Windows 端口 EACCES 启动失败、Claude CLI 证书警告刷屏与 AI 弹窗撑爆
 - **修复**：`vfx-studio/server.mjs` 新增 `listenWithFallback()` 自动端口顺延机制；当默认端口 `4180` 遇到 Windows Hyper-V / WSL2 / Docker 排除端口段报错（`EACCES`）或端口占用（`EADDRINUSE`）时，不再直接崩溃，而是自动跨段切换至可用端口（`4181/4182 → 14180+ → 18080+ → 24180 → 随机空闲端口`）并打印实际访问地址。
 - **增强**：`vfx-studio/sdk/cli/doctor.mjs`（同步更新 `.agents/skills/craft-pixel-vfx-composable/sdk/cli/doctor.mjs`）显式识别端口 `EACCES` 保留状态并给出 Windows 专项提示。
