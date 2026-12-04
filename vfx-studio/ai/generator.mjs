@@ -1477,6 +1477,57 @@ function readClaudeDirectFastChannel(mode = "fast") {
   }
 }
 
+export function formatCliFailureMessage(cli, code, stderr = "", stdout = "") {
+  const rawErr = String(stderr || "").trim();
+  const rawOut = String(stdout || "").trim();
+  let detail = rawErr || rawOut;
+
+  // Collapse repetitive Claude Code NODE_EXTRA_CA_CERTS self-named certificate warnings
+  const certWarnRe = /Claude Code ignored the certificate with SHA-256 fingerprint[\s\S]*?(?:can break connections that work without it\.|CLAUDE_CODE_DISABLE_SELF_NAMED_CERT_DROP=1[^\n]*)/g;
+  const certMatches = rawErr.match(certWarnRe) || [];
+  let certCount = certMatches.length;
+  const hasExtraCaMention = certCount > 0 || /NODE_EXTRA_CA_CERTS/i.test(rawErr);
+
+  if (certCount > 0) {
+    detail = rawErr.replace(certWarnRe, "").replace(/\n{3,}/g, "\n\n").trim();
+    if (!detail && rawOut) detail = rawOut;
+  } else if (hasExtraCaMention && rawErr.length > 600) {
+    // Fallback filter if future Claude Code wording changes slightly
+    const lines = rawErr.split(/\r?\n/);
+    const kept = [];
+    for (const ln of lines) {
+      if (/NODE_EXTRA_CA_CERTS|ignored the certificate|CLAUDE_CODE_DISABLE_SELF_NAMED_CERT_DROP/i.test(ln)) {
+        certCount += 1;
+      } else if (ln.trim()) {
+        kept.push(ln.trim());
+      }
+    }
+    detail = kept.join("\n").trim() || rawOut;
+  }
+
+  // Deduplicate adjacent identical noise lines & cap length so UI modals stay clean
+  if (detail) {
+    const dedup = [];
+    for (const ln of detail.split(/\r?\n/)) {
+      const t = ln.trim();
+      if (!t) continue;
+      if (dedup[dedup.length - 1] !== t) dedup.push(t);
+    }
+    detail = dedup.join("\n");
+    if (detail.length > 420) {
+      detail = `${detail.slice(0, 220)}\n...（已折叠 ${detail.length - 400} 字符）...\n${detail.slice(-180)}`;
+    }
+  }
+
+  const head = detail ? `${cli} 退出码 ${code}: ${detail}` : `${cli} 退出码 ${code}`;
+  if (hasExtraCaMention) {
+    const countLabel = certCount > 0 ? `${certCount} 张` : "若干";
+    const hint = `检测到系统环境变量 NODE_EXTRA_CA_CERTS 中有 ${countLabel} 自签证书被 Claude Code 忽略（常见于代理/企业安全证书）。如非必需请清除 NODE_EXTRA_CA_CERTS 并重启终端；若确需受信任代理证书可设 CLAUDE_CODE_DISABLE_SELF_NAMED_CERT_DROP=1，或改用 OpenAI / Anthropic 兼容 API。`;
+    return `${head}\n${hint}`;
+  }
+  return head;
+}
+
 async function callLocalCli(cfg, system, messages, { mode = "fast", timeoutMs = 150000, onProgress, signal = null } = {}) {
   throwIfAborted(signal);
   const cli = cfg.cliTool || "claude";
@@ -1580,7 +1631,7 @@ async function callLocalCli(cfg, system, messages, { mode = "fast", timeoutMs = 
       settled = true;
       cleanup();
       const out = stdout.trim();
-      if (code !== 0) reject(new Error(`${cli} 退出码 ${code}: ${stderr.trim() || out}`));
+      if (code !== 0) reject(new Error(formatCliFailureMessage(cli, code, stderr, out)));
       else if (!out) reject(new Error(`${cli} 返回为空（请确认服务具备网络权限且 ${cli} 已登录）`));
       else resolve(out);
     });

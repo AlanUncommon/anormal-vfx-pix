@@ -6,6 +6,12 @@
 
 ## 2026-12-04
 
+### 16:03 — 修复 Windows 端口 EACCES 启动失败、Claude CLI 证书警告刷屏与 AI 弹窗撑爆
+- **修复**：`vfx-studio/server.mjs` 新增 `listenWithFallback()` 自动端口顺延机制；当默认端口 `4180` 遇到 Windows Hyper-V / WSL2 / Docker 排除端口段报错（`EACCES`）或端口占用（`EADDRINUSE`）时，不再直接崩溃，而是自动跨段切换至可用端口（`4181/4182 → 14180+ → 18080+ → 24180 → 随机空闲端口`）并打印实际访问地址。
+- **增强**：`vfx-studio/sdk/cli/doctor.mjs`（同步更新 `.agents/skills/craft-pixel-vfx-composable/sdk/cli/doctor.mjs`）显式识别端口 `EACCES` 保留状态并给出 Windows 专项提示。
+- **修复**：`vfx-studio/ai/generator.mjs` 新增 `formatCliFailureMessage()`，自动折叠去重 Claude Code CLI 因 `NODE_EXTRA_CA_CERTS` 输出的重复自签证书警告、保留真正导致退出的错误行并附带中文排查引导，同时对任意超长 `stderr` 进行头尾截断。
+- **修复**：`vfx-studio/app/styles.css` 为 `.aic-dialog`（`max-height: min(88vh, 720px)`）、`.aic-body`、`.aic-probe-meta`（`max-height: 150px`）与 `.gp-status-text` 补齐最大高度与内部滚动限制，杜绝超长报错将弹窗顶部/底部操作栏顶出屏幕外。
+
 ### 15:18 — 新增旗舰 2D 与 MC 3D 展示动图、修复 3D 节点样式与缺失导入、标明贡献者
 - **修复**：`vfx-studio/sdk/mc3d/mesh-builder.js` 补齐 `BEAM_DEFAULTS` 与 `EMITTER_DEFAULTS` 导入，修复打开含 `beam` / `emitter` 层的 3D 模板（如 `mc3d_hex_aegis_beam.vfx.json`）时报错的问题。
 - **修复**：`vfx-studio/app/styles.css` 补齐 `.gnode-mc_shader`（`252px`）与 `.gnode-mc_postfx`（`238px`）节点卡片宽度定义，修复 MC 3D 节点标题中文竖排折行问题。

@@ -396,10 +396,18 @@ export async function runDoctor(argv = []) {
       "port",
       `工作室端口 (${opts.port})`,
       "OK",
-      `127.0.0.1:${opts.port} 已有服务监听（若已是 VFX Studio 可直接访问 http://127.0.0.1:${opts.port}/app/）`
+      `127.0.0.1:${opts.port} 已有服务监听（若已是 VFX Studio 可直接访问 http://127.0.0.1:${opts.port}/app/，否则 npm start 会自动切换可用端口）`
+    );
+  } else if (portCheck.code === "EACCES") {
+    add(
+      "port",
+      `工作室端口 (${opts.port})`,
+      "WARN",
+      `127.0.0.1:${opts.port} 被系统保留 (EACCES，常见于 Windows Hyper-V / WSL2 / Docker 排除端口段)`,
+      "直接运行 npm start 会自动切换至高位可用端口；也可手动指定（PowerShell: $env:PORT=14180; npm start）"
     );
   } else {
-    add("port", `工作室端口 (${opts.port})`, "WARN", `端口探测返回 ${portCheck.code}，可通过 PORT=4181 指定其他端口`);
+    add("port", `工作室端口 (${opts.port})`, "WARN", `端口探测返回 ${portCheck.code}，可通过 PORT=14180 指定其他端口`);
   }
 
   const failed = checks.filter(c => c.status === "FAIL").length;

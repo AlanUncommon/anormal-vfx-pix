@@ -718,7 +718,7 @@ async function handleApi(req, res, urlObj) {
 export function createStudioServer() {
   ensureProjectsDir();
   const server = http.createServer((req, res) => {
-    const urlObj = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
+    const urlObj = new URL(req.url || "/", `http://${req.headers.host || `127.0.0.1:${PORT}`}`);
     const reqPath = decodeURIComponent(urlObj.pathname);
 
     if (reqPath.startsWith("/api/")) {
@@ -752,9 +752,68 @@ export function createStudioServer() {
   return server;
 }
 
+export function buildPortCandidates(preferredPort = PORT) {
+  const p = Number(preferredPort) || 4180;
+  const raw = [p, p + 1, p + 2, 14180, 14181, 14182, 18080, 18081, 24180, 0];
+  const seen = new Set();
+  const out = [];
+  for (const cand of raw) {
+    if (cand !== 0 && (cand < 1024 || cand > 65535)) continue;
+    if (seen.has(cand)) continue;
+    seen.add(cand);
+    out.push(cand);
+  }
+  return out;
+}
+
+export function listenWithFallback(server, preferredPort = PORT, host = "127.0.0.1") {
+  const candidates = buildPortCandidates(preferredPort);
+  return new Promise((resolve, reject) => {
+    let idx = 0;
+    let firstErr = null;
+
+    const tryNext = () => {
+      const port = candidates[idx];
+      const onError = err => {
+        server.off("listening", onListening);
+        if (!firstErr) firstErr = { port, code: err?.code || "ERR", message: err?.message || String(err) };
+        const retryable = err?.code === "EACCES" || err?.code === "EADDRINUSE";
+        if (retryable && idx + 1 < candidates.length) {
+          idx += 1;
+          tryNext();
+          return;
+        }
+        reject(err);
+      };
+      const onListening = () => {
+        server.off("error", onError);
+        const addr = server.address();
+        const actualPort = typeof addr === "object" && addr ? addr.port : port;
+        resolve({ port: actualPort, preferredPort, fallbackFrom: firstErr });
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(port, host);
+    };
+
+    tryNext();
+  });
+}
+
 const isMain = Boolean(process.argv[1]) && pathsEqual(path.resolve(process.argv[1]), fileURLToPath(import.meta.url));
 if (isMain) {
-  createStudioServer().listen(PORT, "127.0.0.1", () => {
-    console.log(`VFX Studio running at http://127.0.0.1:${PORT}/app/`);
+  const server = createStudioServer();
+  listenWithFallback(server, PORT, "127.0.0.1").then(({ port: actualPort, preferredPort, fallbackFrom }) => {
+    if (fallbackFrom && actualPort !== preferredPort) {
+      const reason = fallbackFrom.code === "EACCES"
+        ? "被系统保留 (EACCES，常见于 Windows WSL2/Hyper-V/Docker 排除端口段)"
+        : `已被占用 (${fallbackFrom.code})`;
+      console.warn(`[VFX Studio] 端口 ${preferredPort} ${reason}，已自动切换至可用端口 ${actualPort}`);
+    }
+    console.log(`VFX Studio running at http://127.0.0.1:${actualPort}/app/`);
+  }).catch(err => {
+    console.error(`[VFX Studio] 启动失败 (${err?.code || "ERR"}): ${err?.message || err}`);
+    console.error("可尝试手动指定高位端口，例如 PowerShell: $env:PORT=14180; npm start");
+    process.exit(1);
   });
 }
