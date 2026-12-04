@@ -1,7 +1,8 @@
 /**
- * Right-Side Game Preview Panel (3D MC WebGL1 + 2D Pixel VFX).
- * Defaults to real-time 3D Minecraft Voxel Stage + 5-Pass Post-Process preview,
- * while preserving full 2D pixel preview toggle for backward compatibility.
+ * Right-Side Game Preview Panel (2D Pixel VFX + 3D MC WebGL1 Toggle).
+ * Defaults to native 2D Pixel VFX preview for standard pixel projects,
+ * and auto-enables real-time 3D Minecraft Voxel Stage + 5-Pass Post-Process
+ * for `mc3d` templates or whenever the user toggles to `3D MC`.
  */
 import { clamp } from "../sdk/core/math.js";
 import { ANCHOR_LABELS } from "../sdk/core/categories.js";
@@ -47,16 +48,45 @@ export class StagePanel {
     this._vfxScratch.height = 128;
     this._vfxScratchCtx = this._vfxScratch.getContext("2d");
 
-    this.viewMode = "3d";
+    this.viewMode = "2d";
     this.mc3dScene = null;
-    this.stage3d = this.canvas3d ? new Stage3D(this.canvas3d) : null;
+    this.stage3d = null;
+    this._lastRegistry = null;
 
     this._initControls();
-    this._applyViewMode("3d", false);
+    this._applyViewMode("2d", false);
+  }
+
+  _ensureStage3d() {
+    if (!this.stage3d && this.canvas3d) {
+      this.stage3d = new Stage3D(this.canvas3d);
+      if (this.mc3dScene) this.stage3d.setScene(this.mc3dScene);
+    }
+    return this.stage3d;
   }
 
   _applyViewMode(mode, persist = true) {
-    this.viewMode = mode === "2d" ? "2d" : "3d";
+    let target = mode === "3d" ? "3d" : "2d";
+    if (target === "3d") {
+      const s3d = this._ensureStage3d();
+      if (!s3d || !s3d.ok) {
+        target = "2d";
+        if (persist) {
+          this.cb.onToast?.("当前浏览器不支持 WebGL1，已自动切换回 2D 像素预览");
+        }
+      } else {
+        if (!this.mc3dScene && this._lastRegistry) {
+          this.refreshMc3dScene(this._lastRegistry, this.cb.getFileRuntime()?.render || null);
+        }
+        s3d.setOptions({
+          cameraMode: this.camSel3d?.value || "third",
+          mcEnv: this.envSel3d?.value || "dusk_ruins",
+          debugPass: this.passSel3d?.value || "final",
+          postfxEnabled: this.postChk3d ? Boolean(this.postChk3d.checked) : true
+        });
+      }
+    }
+    this.viewMode = target;
     const is3d = this.viewMode === "3d";
     this.viewBtn3d?.classList.toggle("active", is3d);
     this.viewBtn2d?.classList.toggle("active", !is3d);
@@ -139,6 +169,12 @@ export class StagePanel {
   refreshMc3dScene(registry, renderRes = null) {
     const store = this.cb.getStore();
     if (!store || !registry) return;
+    this._lastRegistry = registry;
+    const shouldCompile = this.viewMode === "3d" || store.file?.pipeline === "mc3d" || store.file?.stage?.viewMode === "3d";
+    if (!shouldCompile) {
+      this.mc3dScene = null;
+      return;
+    }
     this.mc3dScene = compileMc3dScene(store.file, registry, renderRes);
     this.stage3d?.setScene(this.mc3dScene);
   }
@@ -162,7 +198,7 @@ export class StagePanel {
     this.triggerInp.value = String(tf);
     this.triggerValEl.textContent = `第 ${tf} 帧`;
 
-    const desiredView = f.stage?.viewMode || this.viewMode || "3d";
+    const desiredView = f.stage?.viewMode || (f.pipeline === "mc3d" ? "3d" : "2d");
     this._applyViewMode(desiredView, false);
 
     const camMode = f.stage?.cameraMode || this.camSel3d?.value || "third";

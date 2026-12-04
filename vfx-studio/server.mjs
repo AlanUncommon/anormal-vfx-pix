@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateVfxFile } from "./sdk/core/vfx-file.js";
 import { findFfmpegExecutable } from "./sdk/cli/doctor.mjs";
 import { PIPELINE_MODES } from "./sdk/core/categories.js";
@@ -55,6 +55,39 @@ const MIME = {
 
 function ensureProjectsDir() {
   fs.mkdirSync(PROJECTS_DIR, { recursive: true });
+}
+
+function readCustomPalettesFromDisk() {
+  const catPath = path.join(PROJECTS_DIR, ".catalog.json");
+  if (!fs.existsSync(catPath)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(catPath, "utf8"));
+    return Array.isArray(parsed?.customPalettes) ? parsed.customPalettes : [];
+  } catch {
+    return [];
+  }
+}
+
+async function buildServerRegistry() {
+  const customPalettes = readCustomPalettesFromDisk();
+  const extraAssets = [];
+  const manifest = readGeneratedManifest();
+  const genRoot = path.join(PROJECTS_DIR, ".generated");
+  for (const item of manifest.assets || []) {
+    if (!item?.kind || !item?.id) continue;
+    const modPath = path.join(genRoot, item.kind, `${item.id}.js`);
+    if (!isSubPath(genRoot, modPath) || !fs.existsSync(modPath)) continue;
+    try {
+      const mtime = fs.statSync(modPath).mtimeMs;
+      const mod = await import(`${pathToFileURL(modPath).href}?v=${Math.round(mtime)}`);
+      if (mod?.default && typeof mod.default === "object") {
+        extraAssets.push({ ...mod.default, type: mod.default.type || item.kind, id: mod.default.id || item.id });
+      }
+    } catch {
+      // Skip broken generated asset cleanly instead of failing export
+    }
+  }
+  return createRegistry(customPalettes, extraAssets);
 }
 
 function sendJson(res, status, payload) {
@@ -575,10 +608,11 @@ async function handleApi(req, res, urlObj) {
         .replace(/^_+|_+$/g, "") || "mc3d_vfx";
       const exportsRoot = path.resolve(PROJECTS_DIR, "_mc3d_exports");
       const outDir = path.resolve(exportsRoot, slug);
-      if (!outDir.startsWith(exportsRoot)) {
+      if (!isSubPath(exportsRoot, outDir)) {
         return sendJson(res, 400, { ok: false, error: "非法导出路径" });
       }
-      const res3d = exportVfxToMc3d([fileObj], createRegistry(), { outDir, namespace: ns, includeManifests: true });
+      const srvRegistry = await buildServerRegistry();
+      const res3d = exportVfxToMc3d([fileObj], srvRegistry, { outDir, namespace: ns, includeManifests: true });
       const relOutDir = path.relative(DIR, outDir).replace(/\\/g, "/");
       return sendJson(res, 200, {
         ok: res3d.ok,

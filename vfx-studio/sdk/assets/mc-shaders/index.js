@@ -1,5 +1,5 @@
 /**
- * NetEase Minecraft 3D Mesh Shader Definitions (sourced from aitool vfx-knowledge patterns).
+ * NetEase Minecraft 3D Mesh Shader Definitions.
  * Used uniformly by the Studio WebGL 3D previewer and the MC 3D resource-pack exporter.
  */
 

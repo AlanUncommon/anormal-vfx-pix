@@ -1,5 +1,5 @@
 /**
- * NetEase Minecraft Post-Process Node Definitions (sourced from aitool vfx-knowledge cases).
+ * NetEase Minecraft Post-Process Node Definitions.
  * Mapped directly to the 5-pass MC post-process chain and the live WebGL previewer.
  */
 

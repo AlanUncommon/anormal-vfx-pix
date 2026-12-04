@@ -6,18 +6,18 @@
 
 ---
 
-## 一、格式依据（不是猜的）
+## 一、格式依据
 
-桥接输出的字段约定，全部对照本机真实网易工程校准：
+桥接输出的字段约定，均按网易我的世界 / 基岩版（Bedrock）实机资源包规范校准：
 
-| 事实 | 参照 |
+| 事实 | 规范说明 |
 | :--- | :--- |
-| 粒子定义放 `RP/particles/*.particle.json`，`format_version` 为 `1.10.0` | `F:\111mc\projects\BOMD\src\RP\particles\`（工程描述为 *Bosses of Mass Destruction for NetEase Minecraft*） |
-| 序列帧贴图是**垂直条带**：宽=单帧边长，高=边长×帧数 | `RP/textures/particle/soul_flame.png` = **8×184**（8×8 帧 × 23 帧） |
-| `texture_width` / `texture_height` 填贴图**像素**尺寸，`size_UV`=单帧尺寸，`step_UV`=[0, 帧高] | `bomd_boss_flamering.particle.json` |
-| `max_frame` 取**帧总数**（不是末帧索引） | 同上：184/8=23 帧，写 `"max_frame": 23` |
-| `stretch_to_lifetime: true` + `loop: false` 才是「一生播一遍」 | 同文件 |
-| 材质用 `particles_alpha` | 全工程一致 |
+| 粒子定义放 `RP/particles/*.particle.json`，`format_version` 为 `1.10.0` | `<your-mc-project>/RP/particles/`（基岩版标准粒子目录） |
+| 序列帧贴图是**垂直条带**：宽=单帧边长，高=边长×帧数 | 例如单帧 `8×8` 共 23 帧 → `8×184` 垂直条带图集 |
+| `texture_width` / `texture_height` 填贴图**像素**尺寸，`size_UV`=单帧尺寸，`step_UV`=[0, 帧高] | 标准 flipbook UV 步进配置 |
+| `max_frame` 取**帧总数**（不是末帧索引） | 例如 23 帧写 `"max_frame": 23` |
+| `stretch_to_lifetime: true` + `loop: false` 才是「一生播一遍」 | 单次播放粒子生命周期约定 |
+| 材质用 `particles_alpha` | 标准透明混合材质 |
 
 > 本桥接沿用 `max_frame = 帧总数` 这一约定。若某个目标工程/版本按「末帧索引」解释，末尾 1 帧会采样越界（透明），不影响主体观感；需要时可用 `--max-frame index` 切换。
 
@@ -33,7 +33,7 @@ node vfx-studio/sdk/cli/vfx.mjs mc <file.vfx.json> <outDir> --ns pixvfx --frame 
 node vfx-studio/sdk/cli/vfx.mjs mc vfx-studio/sdk/templates <outDir> --ns pixvfx --frame 64 --split
 
 # 直接写进一个已存在的资源包根目录（增量，不覆盖其它条目）
-node vfx-studio/sdk/cli/vfx.mjs mc <file.vfx.json> <忽略> --pack "F:\111mc\projects\XXX\src\RP" --ns pixvfx
+node vfx-studio/sdk/cli/vfx.mjs mc <file.vfx.json> <忽略> --pack "<path/to/your/RP>" --ns pixvfx
 ```
 
 ### 参数
@@ -49,7 +49,7 @@ node vfx-studio/sdk/cli/vfx.mjs mc <file.vfx.json> <忽略> --pack "F:\111mc\pro
 | `--material <材质>` | `particles_alpha` | 需要叠加发光可试 `particles_blend`（目标工程须存在该材质） |
 | `--anchor <模式>` | `auto` | 见下节 |
 | `--split` | 关 | 额外导出逐帧单图到 `textures/particle/<ns>/<name>_frames/`，供 Mesh / 旧版 effect / UI 使用 |
-| `--max-frame <模式>` | `count` | `count`（帧总数，BOMD 约定）/ `index`（末帧索引） |
+| `--max-frame <模式>` | `count` | `count`（帧总数，基岩版常见约定）/ `index`（末帧索引） |
 
 ### 锚点（`--anchor`）
 
@@ -104,8 +104,8 @@ node vfx-studio/sdk/cli/vfx.mjs mc <file.vfx.json> <忽略> --pack "F:\111mc\pro
 
 ## 五、边界与已知限制
 
-1. **旧版 `effects/*.json`（`particleeffect`）不支持翻转书。** 那种格式只有单一 `texture` 字段，没有 uv/flipbook。如果目标工程只有 `RP/effects/`（例如 `F:\111mc\texiao\九界第一魔法师`），有两条路：
-   - 迁移到 `RP/particles/`（基岩粒子在新版网易工程里可用，BOMD 即为此形态）；
+1. **旧版 `effects/*.json`（`particleeffect`）不支持翻转书。** 那种格式只有单一 `texture` 字段，没有 uv/flipbook。如果目标工程只有 `RP/effects/`，有两条路：
+   - 迁移到 `RP/particles/`（基岩粒子在新版网易/基岩工程里可用）；
    - 或 `--split` 导出逐帧图，交给 Mesh 面片 / GLSL / UI 自己按时间换图。
 2. **主体特效不该只靠粒子。** 按高阶特效规范，`effect` 适合灰烬、碎屑、烟雾等辅助层，主体（大范围 AOE、光刃、法阵）建议 Mesh + GLSL + Python 驱动。本桥接的定位是「像素风格特效的快速实机化通道」，不是替代 Mesh 管线。
 3. **不加后处理。** 像素特效自带的辉光/闪白已经在帧里烘焙完了，进游戏后不要再叠 BLOOM，否则会过曝成白块。
@@ -113,13 +113,13 @@ node vfx-studio/sdk/cli/vfx.mjs mc <file.vfx.json> <忽略> --pack "F:\111mc\pro
 
 ---
 
-## 六、与 craft / MCDK 工作台的关系
+## 六、工作流集成
 
 `mc` 只做**资产生成**，不接触游戏进程。产出目录是标准 RP 相对结构，因此：
 
-- 想要实机预览：用 `craft mcdk launch/exec` 把资源包装进 Lane 后 `/particle`；
-- 想要登记到 craft 的资产表：把 `mc-manifest.json` 里的 `texture` / `particleFile` 路径填进 `craft vfx` 的资产条目；
-- 想要批量产出：`mc vfx-studio/sdk/templates <out> --split` 一次出 15 套，`spawnHint` 已给出全部 `/particle` 命令。
+- 想要实机预览：将导出的资源包目录拷入目标 MC 工程（或通过 `--pack` 直接写入）后在游戏内执行 `/particle`；
+- 想要自动化管线接入：可解析根目录 `mc-manifest.json` 中的 `texture`、`particleFile` 与 `soundKey` 字段；
+- 想要批量产出：`mc vfx-studio/sdk/templates <out> --split` 可一键导出全套内置模板，`spawnHint` 会打印全部 `/particle` 命令。
 
 ---
 
@@ -131,7 +131,7 @@ node vfx-studio/sdk/cli/vfx.mjs mc <file.vfx.json> <忽略> --pack "F:\111mc\pro
 
 - **6 种 MC 3D 网格着色器（`mc_shader`）**：`mc_energy_mesh`（原画保真 3D 弯曲体素挤出 + 双遍本体/高光泛光）、`mc_ink_gold`（水墨流金双遍，`VFX_PASS_INK` 浓墨 + 加色金丝/金箔）、`mc_plasma_volumetric`（体积等离子/黑洞）、`mc_hex_shield`（六边形晶壳 + 第一人称中心淡出）、`mc_magic_sigil`（逐代法阵刻纹）、`mc_pixel_relief`（高厚像素体素浮雕 3D）。支持 `ribbon3d` / `cylinder` / `sphere` / `dome` / `ground_ring` / `relief3d` 以及反圆环拓扑 `cone60`（60° 冲击扇锥）、`rupture`（3D 地裂断层）、`wave_crest`（3D 浪涌曲面），并提供 `3D 弯曲包络`、`3D 立体厚度`、`深度接触光边（Contact Rim）` 与 `双相 Curl Flowmap 流动强度` 实时调节。
 - **6 种 MC 深度后处理阶段（`mc_postfx`）**：`mc_bloom`（1/4 分辨率 2×2 最亮加权 0.75 + 保色相封顶 + 软肩合成）、`mc_depth_light`（深度地形打光 + 草地防黄绿 + 朝天表面焦痕）、`mc_depth_outline`（高阈值反深度轮廓熔线）、`mc_env_darken`（空间前沿压暗）、`mc_space_warp`（局部 3D 扭曲 + 深度防撕裂）、`mc_impact_frame`（峰值冲击帧）。
-- **VFX Studio 右侧预览默认开启 `3D MC` 模式**（支持一键切换回 `2D 像素`），内置草地、三阶石阶、墙体、水池、树木树冠、受击假人与第一人称手持模型，支持 `third`/`first`/`top`/`free` 视角、`day_plains`/`dusk_ruins`/`night_arena`/`dark_lab` 环境及 `final`/`mesh_only`/`bloom_extract`/`depth` 通道排查。
+- **VFX Studio 右侧预览默认保持 `2D 像素` 模式**，打开 `mc3d` 模板时自动切换、亦可在顶部随时一键切换至 `3D MC` 视图（并展示 `导出 MC 3D (RP+BP)` 按钮），内置草地、三阶石阶、墙体、水池、树木树冠、受击假人与第一人称手持模型，支持 `third`/`first`/`top`/`free` 视角、`day_plains`/`dusk_ruins`/`night_arena`/`dark_lab` 环境及 `final`/`mesh_only`/`bloom_extract`/`depth` 通道排查；若浏览器不支持 WebGL1 则自动回退至 `2D 像素`。
 
 ### 2. CLI 导出完整 RP + BP
 

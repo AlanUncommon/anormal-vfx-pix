@@ -157,7 +157,7 @@ function buildAnchorTargets(headMap, frameCount) {
   return out;
 }
 
-// @section mc:particle-json | 生成 Bedrock flipbook 粒子定义（格式已按 BOMD 实机工程校准）
+// @section mc:particle-json | 生成 Bedrock flipbook 粒子定义（按网易/基岩实机规范校准）
 function buildFlipbookParticle({ ns, name, frameSize, frameCount, fps, size, material, texturePath, maxFrameMode }) {
   const duration = frameCount / fps;
   return {

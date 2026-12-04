@@ -4,6 +4,17 @@
 
 ---
 
+## 2026-12-04
+
+### 15:05 — 合入 PR #1（Minecraft 2D/3D 桥接管线）并完成体验与安全加固
+- **新增（PR #1 by Moki-fit）**：集成我的世界（NetEase / 基岩版）2D 翻转书粒子导出（`vfx.mjs mc`）与 3D 参数化网格 + ES100/ES300 GLSL + 5-Pass 深度后处理 + Python 2.7 ModSDK 导出管线（`vfx.mjs mc3d` 与 Studio `3D MC` WebGL1 实时预览），同时同步保留特性分支 `feat/minecraft-bridge`。
+- **修复**：将 VFX Studio 默认预览舞台恢复为 **2D 像素** 视图，仅在打开 `pipeline: "mc3d"` 模板或手动切换 `3D MC` 时惰性初始化 WebGL1 渲染器并展示「导出 MC 3D (RP+BP)」按钮；若浏览器不支持 WebGL1 则自动回退至 2D 像素预览并给出提示。
+- **修复**：加固 `POST /api/export/mc3d`，改为统一使用跨平台 `isSubPath()` 校验导出路径边界，并通过 `buildServerRegistry()` 动态加载用户自定义色板与 AI 生成资产，避免导出 AI 新主体时缺失资产。
+- **清理**：脱敏 `vfx-studio/docs/minecraft-bridge.md`、`SKILL.md` 及相关注释中的私有本机磁盘路径与外部工程名称。
+- **新增**：在 `README.md` 底部添加社区微信交流群二维码展示区。
+
+---
+
 ## 2026-12-03
 
 ### 15:55 — 沙箱视觉质量门禁、一键取消与多厂商快速思考加速

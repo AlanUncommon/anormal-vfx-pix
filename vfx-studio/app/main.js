@@ -521,6 +521,7 @@ const stagePanel = new StagePanel({
       else if (!muted && playing) auditionCurrentFile();
     },
     onPlayAudio: () => auditionCurrentFile(),
+    onToast: msg => showToast(msg),
     onExportMc3d: () => exportCurrentMc3d(),
     onExportPng: () => exportCurrentPng(),
     onExportWav: () => exportCurrentWav(),
@@ -1177,4 +1178,8 @@ function loop(now) {
 boot();
 requestAnimationFrame(loop);
 
-window.__vfxStudio = { fsClient, tabs, sidebar, canvas, stagePanel, stage3d: stagePanel.stage3d, modal, genPopover, aiConfigModal, registry, runtimes };
+window.__vfxStudio = {
+  fsClient, tabs, sidebar, canvas, stagePanel,
+  get stage3d() { return stagePanel.stage3d; },
+  modal, genPopover, aiConfigModal, registry, runtimes
+};

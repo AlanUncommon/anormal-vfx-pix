@@ -115,7 +115,7 @@ Step 6 离线渲染 / 内置预览器交付（严禁自写 HTML）
 
 > 路径约定：Skill 内的 `sdk/` 是「部署到项目后」的形态；**在本仓库里引擎实际位于 `vfx-studio/sdk/`**，从仓库根执行时把命令里的 `sdk/` 换成 `vfx-studio/sdk/`。
 >
-> 目标工程验收方式见 [vfx-studio/docs/minecraft-bridge.md](../../../vfx-studio/docs/minecraft-bridge.md)：输出格式按本机真实网易工程（BOMD）校准，`max_frame` 取帧总数、贴图为垂直条带、材质 `particles_alpha`。
+> 目标工程验收方式见 [vfx-studio/docs/minecraft-bridge.md](../../../vfx-studio/docs/minecraft-bridge.md)：输出格式按网易 / 基岩版实机工程规范校准，`max_frame` 取帧总数、贴图为垂直条带、材质 `particles_alpha`。
 
 ---
 
