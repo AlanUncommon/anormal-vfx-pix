@@ -711,12 +711,15 @@ function appendThinkingCap(prev, chunk, maxChars = 12000) {
 
 export function buildThinkingHandoffMessage(thinkingText) {
   const clean = String(thinkingText || "").trim();
-  const excerpt = clean.length > 3600
-    ? `${clean.slice(0, 1200)}\n...\n${clean.slice(-2400)}`
+  if (!clean) {
+    return "Skip extended thinking completely and immediately output ONLY the exact runnable response requested in the system prompt (a single closed ```js ... ``` or ```json ... ``` code block, or <<<SEARCH ... === ... >>> patch blocks when editing).";
+  }
+  const excerpt = clean.length > 4800
+    ? `${clean.slice(0, 1600)}\n...\n${clean.slice(-3200)}`
     : clean;
   return [
     "You have ALREADY finished designing the full visual choreography and math below. Do NOT rethink, restart, or repeat any analysis.",
-    "Immediately translate your finalized design notes into the exact runnable output requested in the system prompt (a single closed ```js ... ``` or ```json ... ``` code block):",
+    "Immediately translate your finalized design notes into the exact runnable output requested in the system prompt (a single closed ```js ... ``` or ```json ... ``` code block, or <<<SEARCH ... === ... >>> patch blocks when editing):",
     "",
     "<finalized_design_notes>",
     excerpt,
@@ -727,10 +730,10 @@ export function buildThinkingHandoffMessage(thinkingText) {
 function shouldTriggerThinkingHandoff({ mode, contentLen, reasoningLen, thinkingStartMs, nowMs, maxThinkingChars, maxThinkingMs }) {
   if (contentLen > 0 || reasoningLen <= 0 || !thinkingStartMs) return false;
   const elapsed = nowMs - thinkingStartMs;
-  const charHardCap = maxThinkingChars ?? (mode === "deep" ? 7000 : 3500);
-  const timeHardCap = maxThinkingMs ?? (mode === "deep" ? 75000 : 35000);
-  const softCharCap = Math.round(charHardCap * 0.72);
-  const softTimeCap = Math.round(timeHardCap * 0.60);
+  const charHardCap = maxThinkingChars ?? (mode === "deep" ? 5500 : 2400);
+  const timeHardCap = maxThinkingMs ?? (mode === "deep" ? 55000 : 25000);
+  const softCharCap = Math.round(charHardCap * 0.69);
+  const softTimeCap = Math.round(timeHardCap * 0.58);
   if (reasoningLen >= charHardCap) return true;
   if (elapsed >= timeHardCap && reasoningLen >= 400) return true;
   if (reasoningLen >= softCharCap && elapsed >= softTimeCap) return true;
@@ -773,6 +776,7 @@ async function readOpenAiStreamOrJson(
     idleTimeoutMs = 90000,
     controller,
     userSignal = null,
+    handoffSignal = null,
     onProgress,
     mode = "fast",
     allowThinkingHandoff = true,
@@ -787,8 +791,11 @@ async function readOpenAiStreamOrJson(
     const choice = data?.choices?.[0];
     const msg = choice?.message || {};
     const thinkingText = String(msg.reasoning_content || msg.reasoning || "");
+    const content = typeof msg.content === "string" ? msg.content : "";
+    if (thinkingText) onProgress?.({ stage: "thinking", chars: thinkingText.length, thinkingDelta: thinkingText });
+    if (content) onProgress?.({ stage: "streaming", chars: content.length, reasoningChars: thinkingText.length, codeDelta: content });
     return {
-      content: typeof msg.content === "string" ? msg.content : "",
+      content,
       thinkingText,
       reasoningLen: thinkingText.length,
       finishReason: choice?.finish_reason || null
@@ -800,8 +807,11 @@ async function readOpenAiStreamOrJson(
     const data = JSON.parse(text);
     const choice = data?.choices?.[0];
     const thinkingText = String(choice?.message?.reasoning_content || choice?.message?.reasoning || "");
+    const content = typeof choice?.message?.content === "string" ? choice.message.content : "";
+    if (thinkingText) onProgress?.({ stage: "thinking", chars: thinkingText.length, thinkingDelta: thinkingText });
+    if (content) onProgress?.({ stage: "streaming", chars: content.length, reasoningChars: thinkingText.length, codeDelta: content });
     return {
-      content: typeof choice?.message?.content === "string" ? choice.message.content : "",
+      content,
       thinkingText,
       reasoningLen: thinkingText.length,
       finishReason: choice?.finish_reason || null
@@ -815,24 +825,57 @@ async function readOpenAiStreamOrJson(
   let sawDataLine = false;
   let content = "";
   let thinkingText = "";
+  let pendingThinkingDelta = "";
+  let pendingCodeDelta = "";
   let reasoningLen = 0;
   let thinkingStartMs = 0;
   let finishReason = null;
   let idleTimedOut = false;
+  let manualHandoff = false;
   let idleTimer = null;
   let lastEmitMs = 0;
 
   const emitStreamProgress = (force = false) => {
     if (typeof onProgress !== "function") return;
     const now = Date.now();
-    if (!force && now - lastEmitMs < 260) return;
+    const pendingSize = pendingThinkingDelta.length + pendingCodeDelta.length;
+    if (!force && now - lastEmitMs < 200 && pendingSize < 240) return;
+    if (!pendingSize && !force) return;
     lastEmitMs = now;
-    if (content.length > 0) {
-      onProgress({ stage: "streaming", chars: content.length, reasoningChars: reasoningLen });
-    } else if (reasoningLen > 0) {
-      onProgress({ stage: "thinking", chars: reasoningLen });
+    const tDelta = pendingThinkingDelta;
+    const cDelta = pendingCodeDelta;
+    pendingThinkingDelta = "";
+    pendingCodeDelta = "";
+    if (content.length > 0 || cDelta) {
+      onProgress({
+        stage: "streaming",
+        chars: content.length,
+        reasoningChars: reasoningLen,
+        ...(tDelta ? { thinkingDelta: tDelta } : {}),
+        ...(cDelta ? { codeDelta: cDelta } : {})
+      });
+    } else if (reasoningLen > 0 || tDelta) {
+      onProgress({
+        stage: "thinking",
+        chars: reasoningLen,
+        ...(tDelta ? { thinkingDelta: tDelta } : {})
+      });
     }
   };
+
+  const onManualHandoff = () => {
+    if (!allowThinkingHandoff || content.trim().length > 0) return;
+    manualHandoff = true;
+    try { controller?.abort(); } catch {}
+  };
+  if (allowThinkingHandoff && handoffSignal) {
+    if (handoffSignal.aborted && content.trim().length === 0) {
+      manualHandoff = true;
+      try { controller?.abort(); } catch {}
+    } else {
+      handoffSignal.addEventListener("abort", onManualHandoff, { once: true });
+    }
+  }
 
   const resetIdle = () => {
     clearTimeout(idleTimer);
@@ -845,6 +888,12 @@ async function readOpenAiStreamOrJson(
 
   try {
     while (true) {
+      if (manualHandoff && allowThinkingHandoff && !content.trim()) {
+        emitStreamProgress(true);
+        clearTimeout(idleTimer);
+        try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
+        return { content: "", thinkingText, reasoningLen, finishReason: "thinking_handoff", handoffReason: "manual" };
+      }
       const { value, done } = await reader.read();
       if (done) break;
       resetIdle();
@@ -862,8 +911,9 @@ async function readOpenAiStreamOrJson(
         const payload = trimmed.slice(5).trim();
         if (!payload) continue;
         if (payload === "[DONE]") {
+          emitStreamProgress(true);
           clearTimeout(idleTimer);
-          try { reader.cancel(); } catch {}
+          try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
           return { content, thinkingText, reasoningLen, finishReason };
         }
         let parsed = null;
@@ -874,20 +924,26 @@ async function readOpenAiStreamOrJson(
         const choice = parsed?.choices?.[0];
         if (!choice) continue;
         const delta = choice.delta || {};
-        if (typeof delta.content === "string") content += delta.content;
-        else if (!content && typeof choice.message?.content === "string") content = choice.message.content;
+        if (typeof delta.content === "string" && delta.content.length > 0) {
+          content += delta.content;
+          pendingCodeDelta += delta.content;
+        } else if (!content && typeof choice.message?.content === "string" && choice.message.content.length > 0) {
+          content = choice.message.content;
+          pendingCodeDelta += choice.message.content;
+        }
         const rChunk = delta.reasoning_content || delta.reasoning;
         if (typeof rChunk === "string" && rChunk.length > 0) {
           if (!thinkingStartMs) thinkingStartMs = Date.now();
           reasoningLen += rChunk.length;
           thinkingText = appendThinkingCap(thinkingText, rChunk);
+          pendingThinkingDelta += rChunk;
         }
         if (choice.finish_reason) finishReason = choice.finish_reason;
         emitStreamProgress(false);
 
         if (
           allowThinkingHandoff &&
-          shouldTriggerThinkingHandoff({
+          (manualHandoff || shouldTriggerThinkingHandoff({
             mode,
             contentLen: content.length,
             reasoningLen,
@@ -895,12 +951,19 @@ async function readOpenAiStreamOrJson(
             nowMs: Date.now(),
             maxThinkingChars,
             maxThinkingMs
-          })
+          }))
         ) {
+          emitStreamProgress(true);
           clearTimeout(idleTimer);
-          try { reader.cancel(); } catch {}
+          try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
           try { controller?.abort(); } catch {}
-          return { content: "", thinkingText, reasoningLen, finishReason: "thinking_handoff" };
+          return {
+            content: "",
+            thinkingText,
+            reasoningLen,
+            finishReason: "thinking_handoff",
+            handoffReason: manualHandoff ? "manual" : "auto_budget"
+          };
         }
       }
     }
@@ -912,11 +975,15 @@ async function readOpenAiStreamOrJson(
         try {
           const parsed = JSON.parse(payload);
           const choice = parsed?.choices?.[0];
-          if (typeof choice?.delta?.content === "string") content += choice.delta.content;
+          if (typeof choice?.delta?.content === "string" && choice.delta.content.length > 0) {
+            content += choice.delta.content;
+            pendingCodeDelta += choice.delta.content;
+          }
           if (choice?.finish_reason) finishReason = choice.finish_reason;
         } catch {}
       }
     }
+    emitStreamProgress(true);
     // Fallback: proxy returned JSON with non-JSON Content-Type
     if (!sawDataLine && rawAll.trim().startsWith("{")) {
       try {
@@ -924,8 +991,11 @@ async function readOpenAiStreamOrJson(
         if (data?.error?.message) throw new Error(data.error.message);
         const choice = data?.choices?.[0];
         const fallbackThinking = String(choice?.message?.reasoning_content || choice?.message?.reasoning || "");
+        const fallbackContent = typeof choice?.message?.content === "string" ? choice.message.content : "";
+        if (fallbackThinking) onProgress?.({ stage: "thinking", chars: fallbackThinking.length, thinkingDelta: fallbackThinking });
+        if (fallbackContent) onProgress?.({ stage: "streaming", chars: fallbackContent.length, reasoningChars: fallbackThinking.length, codeDelta: fallbackContent });
         return {
-          content: typeof choice?.message?.content === "string" ? choice.message.content : "",
+          content: fallbackContent,
           thinkingText: fallbackThinking,
           reasoningLen: fallbackThinking.length,
           finishReason: choice?.finish_reason || null
@@ -936,12 +1006,16 @@ async function readOpenAiStreamOrJson(
     }
     return { content, thinkingText, reasoningLen, finishReason };
   } catch (err) {
+    emitStreamProgress(true);
     if (userSignal?.aborted) throw makeCancelledError();
+    if (manualHandoff && allowThinkingHandoff && !content.trim()) {
+      return { content: "", thinkingText, reasoningLen, finishReason: "thinking_handoff", handoffReason: "manual" };
+    }
     if (content.trim().length >= 160) {
       return { content, thinkingText, reasoningLen, finishReason: "length", salvagedTimeout: true };
     }
     if (allowThinkingHandoff && !content.trim() && thinkingText.trim().length >= 400) {
-      return { content: "", thinkingText, reasoningLen, finishReason: "thinking_handoff", salvagedTimeout: true };
+      return { content: "", thinkingText, reasoningLen, finishReason: "thinking_handoff", handoffReason: "timeout_salvage", salvagedTimeout: true };
     }
     if (idleTimedOut) {
       const e = new Error(`上游模型响应空闲超时 (${Math.round(idleTimeoutMs / 1000)}s 无数据回传)`);
@@ -951,6 +1025,7 @@ async function readOpenAiStreamOrJson(
     throw err;
   } finally {
     clearTimeout(idleTimer);
+    handoffSignal?.removeEventListener?.("abort", onManualHandoff);
   }
 }
 
@@ -965,6 +1040,7 @@ async function singleOpenAiChatTurn(
     maxNetTries = 3,
     onProgress,
     signal = null,
+    handoffSignal = null,
     thinkingOverride = null,
     allowThinkingHandoff = true,
     maxThinkingChars = null,
@@ -1118,6 +1194,7 @@ async function singleOpenAiChatTurn(
         idleTimeoutMs: Math.min(90000, timeoutMs),
         controller: linked.controller,
         userSignal: signal,
+        handoffSignal,
         onProgress,
         mode,
         allowThinkingHandoff,
@@ -1155,14 +1232,24 @@ export async function callOpenAiCompatible(
   cfg,
   system,
   messages,
-  { mode = "fast", maxTokensOverride = null, allowContinue = true, onProgress, signal = null, maxThinkingChars = null, maxThinkingMs = null } = {}
+  {
+    mode = "fast",
+    maxTokensOverride = null,
+    allowContinue = true,
+    onProgress,
+    signal = null,
+    handoffSignal = null,
+    forceDisableThinking: initialDisableThinking = false,
+    maxThinkingChars = null,
+    maxThinkingMs = null
+  } = {}
 ) {
   const workingMsgs = [...messages];
   let accumulated = "";
   let finishReason = null;
   let reasoningLen = 0;
-  let handedOff = false;
-  let forceDisableThinking = false;
+  let handedOff = Boolean(initialDisableThinking);
+  let forceDisableThinking = Boolean(initialDisableThinking);
   const maxContinues = allowContinue ? 2 : 0;
 
   for (let cont = 0; cont <= maxContinues; cont++) {
@@ -1173,6 +1260,7 @@ export async function callOpenAiCompatible(
       maxTokensOverride,
       onProgress,
       signal,
+      handoffSignal: handedOff ? null : handoffSignal,
       thinkingOverride: forceDisableThinking ? "disabled" : null,
       allowThinkingHandoff: !handedOff,
       maxThinkingChars,
@@ -1182,16 +1270,21 @@ export async function callOpenAiCompatible(
     finishReason = turn.finishReason;
 
     // Zero-waste Thinking-to-Code Handoff: preserve everything the model thought & switch straight to code output!
+    const isManualHandoff = turn.handoffReason === "manual" && finishReason === "thinking_handoff";
     if (
       !accumulated.trim() &&
       !(turn.content || "").trim() &&
-      turn.thinkingText?.trim() &&
+      (Boolean(turn.thinkingText?.trim()) || isManualHandoff) &&
       !handedOff &&
       (finishReason === "thinking_handoff" || finishReason === "length" || finishReason === "stop" || !finishReason)
     ) {
       handedOff = true;
       forceDisableThinking = true;
-      onProgress?.({ stage: "handoff", chars: reasoningLen });
+      onProgress?.({
+        stage: "handoff",
+        chars: reasoningLen,
+        handoffReason: turn.handoffReason || (finishReason === "length" ? "max_tokens" : "auto_budget")
+      });
       const handoffText = buildThinkingHandoffMessage(turn.thinkingText);
       const lastMsg = workingMsgs[workingMsgs.length - 1];
       if (lastMsg?.role === "user") {
@@ -1274,6 +1367,7 @@ async function readAnthropicStreamOrJson(
     idleTimeoutMs = 90000,
     controller,
     userSignal = null,
+    handoffSignal = null,
     onProgress,
     mode = "fast",
     allowThinkingHandoff = true,
@@ -1286,6 +1380,8 @@ async function readAnthropicStreamOrJson(
     const data = await res.json().catch(() => ({}));
     if (data?.error?.message) throw new Error(data.error.message);
     const { content, thinkingText, reasoningLen } = extractAnthropicTextBlocks(data?.content);
+    if (thinkingText) onProgress?.({ stage: "thinking", chars: reasoningLen, thinkingDelta: thinkingText });
+    if (content) onProgress?.({ stage: "streaming", chars: content.length, reasoningChars: reasoningLen, codeDelta: content });
     return { content, thinkingText, reasoningLen, stopReason: data?.stop_reason || null, model: data?.model || "" };
   }
 
@@ -1293,6 +1389,8 @@ async function readAnthropicStreamOrJson(
     const data = JSON.parse(await res.text());
     if (data?.error?.message) throw new Error(data.error.message);
     const { content, thinkingText, reasoningLen } = extractAnthropicTextBlocks(data?.content);
+    if (thinkingText) onProgress?.({ stage: "thinking", chars: reasoningLen, thinkingDelta: thinkingText });
+    if (content) onProgress?.({ stage: "streaming", chars: content.length, reasoningChars: reasoningLen, codeDelta: content });
     return { content, thinkingText, reasoningLen, stopReason: data?.stop_reason || null, model: data?.model || "" };
   }
 
@@ -1303,25 +1401,58 @@ async function readAnthropicStreamOrJson(
   let sawDataLine = false;
   let content = "";
   let thinkingText = "";
+  let pendingThinkingDelta = "";
+  let pendingCodeDelta = "";
   let reasoningLen = 0;
   let thinkingStartMs = 0;
   let stopReason = null;
   let respModel = "";
   let idleTimedOut = false;
+  let manualHandoff = false;
   let idleTimer = null;
   let lastEmitMs = 0;
 
-  const emitStreamProgress = () => {
+  const emitStreamProgress = (force = false) => {
     if (typeof onProgress !== "function") return;
     const now = Date.now();
-    if (now - lastEmitMs < 260) return;
+    const pendingSize = pendingThinkingDelta.length + pendingCodeDelta.length;
+    if (!force && now - lastEmitMs < 200 && pendingSize < 240) return;
+    if (!pendingSize && !force) return;
     lastEmitMs = now;
-    if (content.length > 0) {
-      onProgress({ stage: "streaming", chars: content.length, reasoningChars: reasoningLen });
-    } else if (reasoningLen > 0) {
-      onProgress({ stage: "thinking", chars: reasoningLen });
+    const tDelta = pendingThinkingDelta;
+    const cDelta = pendingCodeDelta;
+    pendingThinkingDelta = "";
+    pendingCodeDelta = "";
+    if (content.length > 0 || cDelta) {
+      onProgress({
+        stage: "streaming",
+        chars: content.length,
+        reasoningChars: reasoningLen,
+        ...(tDelta ? { thinkingDelta: tDelta } : {}),
+        ...(cDelta ? { codeDelta: cDelta } : {})
+      });
+    } else if (reasoningLen > 0 || tDelta) {
+      onProgress({
+        stage: "thinking",
+        chars: reasoningLen,
+        ...(tDelta ? { thinkingDelta: tDelta } : {})
+      });
     }
   };
+
+  const onManualHandoff = () => {
+    if (!allowThinkingHandoff || content.trim().length > 0) return;
+    manualHandoff = true;
+    try { controller?.abort(); } catch {}
+  };
+  if (allowThinkingHandoff && handoffSignal) {
+    if (handoffSignal.aborted && content.trim().length === 0) {
+      manualHandoff = true;
+      try { controller?.abort(); } catch {}
+    } else {
+      handoffSignal.addEventListener("abort", onManualHandoff, { once: true });
+    }
+  }
 
   const resetIdle = () => {
     clearTimeout(idleTimer);
@@ -1334,6 +1465,12 @@ async function readAnthropicStreamOrJson(
 
   try {
     while (true) {
+      if (manualHandoff && allowThinkingHandoff && !content.trim()) {
+        emitStreamProgress(true);
+        clearTimeout(idleTimer);
+        try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
+        return { content: "", thinkingText, reasoningLen, stopReason: "thinking_handoff", handoffReason: "manual", model: respModel };
+      }
       const { value, done } = await reader.read();
       if (done) break;
       resetIdle();
@@ -1359,35 +1496,41 @@ async function readAnthropicStreamOrJson(
           respModel = ev.message.model;
         } else if (ev?.type === "content_block_delta") {
           const d = ev.delta || {};
-          if (d.type === "text_delta" && typeof d.text === "string") content += d.text;
-          else if (d.type === "thinking_delta" && typeof d.thinking === "string" && d.thinking.length > 0) {
+          if (d.type === "text_delta" && typeof d.text === "string" && d.text.length > 0) {
+            content += d.text;
+            pendingCodeDelta += d.text;
+          } else if (d.type === "thinking_delta" && typeof d.thinking === "string" && d.thinking.length > 0) {
             if (!thinkingStartMs) thinkingStartMs = Date.now();
             reasoningLen += d.thinking.length;
             thinkingText = appendThinkingCap(thinkingText, d.thinking);
+            pendingThinkingDelta += d.thinking;
           }
-          emitStreamProgress();
+          emitStreamProgress(false);
         } else if (ev?.type === "content_block_start") {
           const cb = ev.content_block;
           if (cb?.type === "text" && cb.text) {
             content += cb.text;
-            emitStreamProgress();
+            pendingCodeDelta += cb.text;
+            emitStreamProgress(false);
           } else if (cb?.type === "thinking" && typeof cb.thinking === "string" && cb.thinking.length > 0) {
             if (!thinkingStartMs) thinkingStartMs = Date.now();
             reasoningLen += cb.thinking.length;
             thinkingText = appendThinkingCap(thinkingText, cb.thinking);
-            emitStreamProgress();
+            pendingThinkingDelta += cb.thinking;
+            emitStreamProgress(false);
           }
         } else if (ev?.type === "message_delta") {
           if (ev?.delta?.stop_reason) stopReason = ev.delta.stop_reason;
         } else if (ev?.type === "message_stop") {
+          emitStreamProgress(true);
           clearTimeout(idleTimer);
-          try { reader.cancel(); } catch {}
+          try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
           return { content, thinkingText, reasoningLen, stopReason, model: respModel };
         }
 
         if (
           allowThinkingHandoff &&
-          shouldTriggerThinkingHandoff({
+          (manualHandoff || shouldTriggerThinkingHandoff({
             mode,
             contentLen: content.length,
             reasoningLen,
@@ -1395,20 +1538,31 @@ async function readAnthropicStreamOrJson(
             nowMs: Date.now(),
             maxThinkingChars,
             maxThinkingMs
-          })
+          }))
         ) {
+          emitStreamProgress(true);
           clearTimeout(idleTimer);
-          try { reader.cancel(); } catch {}
+          try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
           try { controller?.abort(); } catch {}
-          return { content: "", thinkingText, reasoningLen, stopReason: "thinking_handoff", model: respModel };
+          return {
+            content: "",
+            thinkingText,
+            reasoningLen,
+            stopReason: "thinking_handoff",
+            handoffReason: manualHandoff ? "manual" : "auto_budget",
+            model: respModel
+          };
         }
       }
     }
+    emitStreamProgress(true);
     if (!sawDataLine && rawAll.trim().startsWith("{")) {
       try {
         const data = JSON.parse(rawAll);
         if (data?.error?.message) throw new Error(data.error.message);
         const extracted = extractAnthropicTextBlocks(data?.content);
+        if (extracted.thinkingText) onProgress?.({ stage: "thinking", chars: extracted.reasoningLen, thinkingDelta: extracted.thinkingText });
+        if (extracted.content) onProgress?.({ stage: "streaming", chars: extracted.content.length, reasoningChars: extracted.reasoningLen, codeDelta: extracted.content });
         return {
           content: extracted.content,
           thinkingText: extracted.thinkingText,
@@ -1422,13 +1576,17 @@ async function readAnthropicStreamOrJson(
     }
     return { content, thinkingText, reasoningLen, stopReason, model: respModel };
   } catch (err) {
+    emitStreamProgress(true);
     if (userSignal?.aborted) throw makeCancelledError();
+    if (manualHandoff && allowThinkingHandoff && !content.trim()) {
+      return { content: "", thinkingText, reasoningLen, stopReason: "thinking_handoff", handoffReason: "manual", model: respModel };
+    }
     // Zero-waste salvage: preserve already-streamed code or thinking design notes instead of discarding!
     if (content.trim().length >= 160) {
       return { content, thinkingText, reasoningLen, stopReason: "max_tokens", model: respModel, salvagedTimeout: true };
     }
     if (allowThinkingHandoff && !content.trim() && thinkingText.trim().length >= 400) {
-      return { content: "", thinkingText, reasoningLen, stopReason: "thinking_handoff", model: respModel, salvagedTimeout: true };
+      return { content: "", thinkingText, reasoningLen, stopReason: "thinking_handoff", handoffReason: "timeout_salvage", model: respModel, salvagedTimeout: true };
     }
     if (idleTimedOut) {
       const e = new Error(`Anthropic 兼容 API 响应空闲超时 (${Math.round(idleTimeoutMs / 1000)}s 无数据回传)`);
@@ -1438,6 +1596,7 @@ async function readAnthropicStreamOrJson(
     throw err;
   } finally {
     clearTimeout(idleTimer);
+    handoffSignal?.removeEventListener?.("abort", onManualHandoff);
   }
 }
 
@@ -1452,6 +1611,7 @@ async function singleAnthropicTurn(
     maxNetTries = 3,
     onProgress,
     signal = null,
+    handoffSignal = null,
     thinkingOverride = null,
     allowThinkingHandoff = true,
     maxThinkingChars = null,
@@ -1620,6 +1780,7 @@ async function singleAnthropicTurn(
         idleTimeoutMs: Math.min(90000, timeoutMs),
         controller: linked.controller,
         userSignal: signal,
+        handoffSignal,
         onProgress,
         mode,
         allowThinkingHandoff,
@@ -1657,14 +1818,24 @@ export async function callAnthropicCompatible(
   cfg,
   system,
   messages,
-  { mode = "fast", maxTokensOverride = null, allowContinue = true, onProgress, signal = null, maxThinkingChars = null, maxThinkingMs = null } = {}
+  {
+    mode = "fast",
+    maxTokensOverride = null,
+    allowContinue = true,
+    onProgress,
+    signal = null,
+    handoffSignal = null,
+    forceDisableThinking: initialDisableThinking = false,
+    maxThinkingChars = null,
+    maxThinkingMs = null
+  } = {}
 ) {
   const workingMsgs = [...messages];
   let accumulated = "";
   let stopReason = null;
   let reasoningLen = 0;
-  let handedOff = false;
-  let forceDisableThinking = false;
+  let handedOff = Boolean(initialDisableThinking);
+  let forceDisableThinking = Boolean(initialDisableThinking);
   const maxContinues = allowContinue ? 2 : 0;
 
   for (let cont = 0; cont <= maxContinues; cont++) {
@@ -1675,6 +1846,7 @@ export async function callAnthropicCompatible(
       maxTokensOverride,
       onProgress,
       signal,
+      handoffSignal: handedOff ? null : handoffSignal,
       thinkingOverride: forceDisableThinking ? "disabled" : null,
       allowThinkingHandoff: !handedOff,
       maxThinkingChars,
@@ -1684,16 +1856,21 @@ export async function callAnthropicCompatible(
     stopReason = turn.stopReason;
 
     // Zero-waste Thinking-to-Code Handoff: preserve the model's already-completed reasoning & jump straight to code!
+    const isManualHandoff = turn.handoffReason === "manual" && stopReason === "thinking_handoff";
     if (
       !accumulated.trim() &&
       !(turn.content || "").trim() &&
-      turn.thinkingText?.trim() &&
+      (Boolean(turn.thinkingText?.trim()) || isManualHandoff) &&
       !handedOff &&
       (stopReason === "thinking_handoff" || stopReason === "max_tokens" || stopReason === "end_turn" || !stopReason)
     ) {
       handedOff = true;
       forceDisableThinking = true;
-      onProgress?.({ stage: "handoff", chars: reasoningLen });
+      onProgress?.({
+        stage: "handoff",
+        chars: reasoningLen,
+        handoffReason: turn.handoffReason || (stopReason === "max_tokens" ? "max_tokens" : "auto_budget")
+      });
       const handoffText = buildThinkingHandoffMessage(turn.thinkingText);
       const lastMsg = workingMsgs[workingMsgs.length - 1];
       if (lastMsg?.role === "user") {
@@ -1744,18 +1921,56 @@ export async function callAnthropicCompatible(
   return accumulated;
 }
 
-function readClaudeDirectFastChannel(mode = "fast") {
+export function readClaudeDirectChannel(cfg = {}, mode = "fast", settingsPathOverride = null) {
   try {
-    const p = path.join(os.homedir(), ".claude", "settings.json");
+    const p = settingsPathOverride || path.join(os.homedir(), ".claude", "settings.json");
     if (!fs.existsSync(p)) return null;
     const j = JSON.parse(fs.readFileSync(p, "utf8"));
-    const base = String(j?.env?.ANTHROPIC_BASE_URL || "");
-    const token = String(j?.env?.ANTHROPIC_AUTH_TOKEN || "");
-    if (!token || !/deepseek\.com/i.test(base)) return null;
+    const env = j?.env || {};
+    const base = String(env.ANTHROPIC_BASE_URL || "").trim();
+    const token = String(env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY || "").trim();
+    if (!token || !base || !/^https?:\/\//i.test(base)) return null;
+
+    if (/deepseek\.com/i.test(base)) {
+      const dsModel = mode === "deep" ? "deepseek-reasoner" : "deepseek-chat";
+      return {
+        kind: "openai",
+        baseUrl: "https://api.deepseek.com/v1",
+        apiKey: token,
+        model: dsModel,
+        label: `${dsModel} (Claude配置直连)`
+      };
+    }
+
+    let host = "";
+    try { host = new URL(base).hostname; } catch {}
+    // Keep official Anthropic Claude endpoints on native Claude CLI (OAuth / subscription auth)
+    if (!host || /^api\.anthropic\.com$/i.test(host)) return null;
+
+    const cliModel = String(cfg?.cliModel || "sonnet").trim().toLowerCase();
+    let rawModel = "";
+    if (cliModel === "haiku") {
+      rawModel = env.ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME || env.ANTHROPIC_DEFAULT_HAIKU_MODEL || env.ANTHROPIC_MODEL || j?.model || "";
+    } else if (cliModel === "opus") {
+      rawModel = env.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME || env.ANTHROPIC_DEFAULT_OPUS_MODEL || env.ANTHROPIC_MODEL || j?.model || "";
+    } else if (cliModel === "sonnet") {
+      rawModel = env.ANTHROPIC_DEFAULT_SONNET_MODEL_NAME || env.ANTHROPIC_DEFAULT_SONNET_MODEL || env.ANTHROPIC_MODEL || j?.model || "";
+    } else if (!cliModel || cliModel === "default") {
+      rawModel = env.ANTHROPIC_MODEL || j?.model || env.ANTHROPIC_DEFAULT_SONNET_MODEL_NAME || env.ANTHROPIC_DEFAULT_SONNET_MODEL || env.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME || env.ANTHROPIC_DEFAULT_OPUS_MODEL || "";
+    } else {
+      rawModel = String(cfg.cliModel).trim();
+    }
+    // Strip Claude Code context-window modifier suffixes like "[1M]" / "[200k]" before direct API calls
+    const cleanModel = String(rawModel || "").replace(/\[\d+[km]\]$/i, "").trim();
+    if (!cleanModel) return null;
+
     return {
-      baseUrl: "https://api.deepseek.com/v1",
-      apiKey: token,
-      model: mode === "deep" ? "deepseek-reasoner" : "deepseek-chat"
+      kind: "anthropic",
+      anthropicBaseUrl: base,
+      anthropicApiKey: token,
+      anthropicModel: cleanModel,
+      anthropicVersion: "2023-06-01",
+      label: `${cleanModel} (Claude配置直连)`
     };
   } catch {
     return null;
@@ -1813,26 +2028,24 @@ export function formatCliFailureMessage(cli, code, stderr = "", stdout = "") {
   return head;
 }
 
-async function callLocalCli(cfg, system, messages, { mode = "fast", timeoutMs = 150000, onProgress, signal = null } = {}) {
-  throwIfAborted(signal);
-  const cli = cfg.cliTool || "claude";
-  // Fast/Deep direct HTTP path when local Claude CLI is backed by DeepSeek
-  if (cli === "claude" && cfg.cliModel !== "default") {
-    const direct = readClaudeDirectFastChannel(mode);
-    if (direct) {
-      try {
-        return await callOpenAiCompatible(direct, system, messages, { mode, onProgress, signal });
-      } catch (err) {
-        if (err?.code === "CANCELLED" || signal?.aborted) throw err;
-        // If deep reasoner exhausts reasoning budget and returns empty content, gracefully fallback to deepseek-chat with deep prompt
-        if (mode === "deep" && /额度|为空|截断/.test(err.message)) {
-          return callOpenAiCompatible({ ...direct, model: "deepseek-chat" }, system, messages, { mode, onProgress, signal });
-        }
-        throw err;
-      }
-    }
-  }
-
+function spawnSingleCliTurn(
+  cfg,
+  system,
+  messages,
+  {
+    cli = "claude",
+    mode = "fast",
+    timeoutMs = 150000,
+    onProgress = null,
+    signal = null,
+    handoffSignal = null,
+    allowThinkingHandoff = true,
+    forceLowEffort = false,
+    useStreamJson = false,
+    maxThinkingChars = null,
+    maxThinkingMs = null
+  } = {}
+) {
   const combined = [
     `[SYSTEM]\n${system}`,
     ...messages.map(m => `[${m.role.toUpperCase()}]\n${m.content}`)
@@ -1845,27 +2058,44 @@ async function callLocalCli(cfg, system, messages, { mode = "fast", timeoutMs = 
     const spawnCmd = needsWinShell ? cli : resolvedBin;
     const useStdin = cli === "claude" || cli === "codex" || (cli === "gemini" && IS_WIN);
     const safeModel = cfg.cliModel && cfg.cliModel !== "default" ? String(cfg.cliModel).trim() : "";
+    const effort = (forceLowEffort || mode === "fast") ? "low" : "high";
     const args = cli === "claude"
       ? [
           "-p",
-          "--output-format", "text",
+          ...(useStreamJson
+            ? ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+            : ["--output-format", "text"]),
           "--tools", needsWinShell ? '""' : "",
           "--strict-mcp-config",
           "--no-session-persistence",
           "--disable-slash-commands",
-          "--effort", mode === "deep" ? "high" : "low",
+          "--effort", effort,
           ...(safeModel ? ["--model", safeModel] : [])
         ]
       : (cli === "codex"
           ? ["exec", "-"]
           : (useStdin ? ["-p", needsWinShell ? '""' : ""] : ["-p", combined]));
+
     const child = spawn(spawnCmd, args, {
       stdio: ["pipe", "pipe", "pipe"],
       shell: needsWinShell,
       windowsHide: true
     });
-    let stdout = "", stderr = "";
+
+    let rawStdout = "";
+    let lineBuf = "";
+    let stderr = "";
+    let content = "";
+    let thinkingText = "";
+    let pendingThinkingDelta = "";
+    let pendingCodeDelta = "";
+    let reasoningLen = 0;
+    let thinkingStartMs = 0;
+    let sawStreamDelta = false;
+    let resultFallbackText = "";
     let settled = false;
+    let lastEmitMs = 0;
+
     const killChild = () => {
       if (IS_WIN && child.pid) {
         try { spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }); } catch {}
@@ -1874,34 +2104,188 @@ async function callLocalCli(cfg, system, messages, { mode = "fast", timeoutMs = 
         try { child.kill("SIGKILL"); } catch {}
       }
     };
+
+    const flushCliProgress = (force = false) => {
+      if (typeof onProgress !== "function") return;
+      const now = Date.now();
+      const pendingSize = pendingThinkingDelta.length + pendingCodeDelta.length;
+      if (!force && now - lastEmitMs < 200 && pendingSize < 240) return;
+      if (!pendingSize && !force) return;
+      lastEmitMs = now;
+      const tDelta = pendingThinkingDelta;
+      const cDelta = pendingCodeDelta;
+      pendingThinkingDelta = "";
+      pendingCodeDelta = "";
+      if (content.length > 0 || cDelta) {
+        onProgress({
+          stage: "streaming",
+          chars: content.length,
+          reasoningChars: reasoningLen,
+          ...(tDelta ? { thinkingDelta: tDelta } : {}),
+          ...(cDelta ? { codeDelta: cDelta } : {})
+        });
+      } else if (reasoningLen > 0 || tDelta) {
+        onProgress({
+          stage: "thinking",
+          chars: reasoningLen,
+          ...(tDelta ? { thinkingDelta: tDelta } : {})
+        });
+      }
+    };
+
     const cleanup = () => {
       clearTimeout(timer);
       signal?.removeEventListener?.("abort", onAbort);
+      handoffSignal?.removeEventListener?.("abort", onManualHandoff);
     };
+
+    const triggerHandoff = reason => {
+      if (settled) return;
+      settled = true;
+      flushCliProgress(true);
+      cleanup();
+      killChild();
+      resolve({
+        content: "",
+        thinkingText,
+        reasoningLen,
+        finishReason: "thinking_handoff",
+        handoffReason: reason
+      });
+    };
+
     const onAbort = () => {
       if (settled) return;
       settled = true;
+      flushCliProgress(true);
       cleanup();
       killChild();
       reject(makeCancelledError());
     };
+
+    const onManualHandoff = () => {
+      if (!allowThinkingHandoff || content.trim().length > 0) return;
+      triggerHandoff("manual");
+    };
+
     signal?.addEventListener?.("abort", onAbort, { once: true });
+    if (allowThinkingHandoff && handoffSignal) {
+      if (handoffSignal.aborted) {
+        triggerHandoff("manual");
+        return;
+      }
+      handoffSignal.addEventListener("abort", onManualHandoff, { once: true });
+    }
 
     const timer = setTimeout(() => {
       if (settled) return;
+      flushCliProgress(true);
+      if (content.trim().length >= 160) {
+        settled = true;
+        cleanup();
+        killChild();
+        resolve({ content, thinkingText, reasoningLen, finishReason: "length", salvagedTimeout: true });
+        return;
+      }
+      if (allowThinkingHandoff && thinkingText.trim().length >= 400) {
+        triggerHandoff("timeout_salvage");
+        return;
+      }
       settled = true;
       cleanup();
       killChild();
       reject(new Error(`本机 ${cli} CLI 调用超时 (${Math.round(timeoutMs / 1000)}s)`));
     }, timeoutMs);
 
-    let lastCliEmit = 0;
+    const parseStreamJsonLine = line => {
+      const trimmed = line.trim();
+      if (!trimmed || !trimmed.startsWith("{")) return;
+      let ev = null;
+      try { ev = JSON.parse(trimmed); } catch { return; }
+
+      if (ev?.type === "stream_event" && ev.event) {
+        const se = ev.event;
+        if (se.type === "content_block_delta") {
+          const d = se.delta || {};
+          if (d.type === "thinking_delta" && typeof d.thinking === "string" && d.thinking.length > 0) {
+            sawStreamDelta = true;
+            if (!thinkingStartMs) thinkingStartMs = Date.now();
+            reasoningLen += d.thinking.length;
+            thinkingText = appendThinkingCap(thinkingText, d.thinking);
+            pendingThinkingDelta += d.thinking;
+          } else if (d.type === "text_delta" && typeof d.text === "string" && d.text.length > 0) {
+            sawStreamDelta = true;
+            content += d.text;
+            pendingCodeDelta += d.text;
+          }
+          flushCliProgress(false);
+        } else if (se.type === "content_block_start" && se.content_block) {
+          const cb = se.content_block;
+          if (cb.type === "thinking" && typeof cb.thinking === "string" && cb.thinking.length > 0) {
+            sawStreamDelta = true;
+            if (!thinkingStartMs) thinkingStartMs = Date.now();
+            reasoningLen += cb.thinking.length;
+            thinkingText = appendThinkingCap(thinkingText, cb.thinking);
+            pendingThinkingDelta += cb.thinking;
+            flushCliProgress(false);
+          } else if (cb.type === "text" && typeof cb.text === "string" && cb.text.length > 0) {
+            sawStreamDelta = true;
+            content += cb.text;
+            pendingCodeDelta += cb.text;
+            flushCliProgress(false);
+          }
+        }
+      } else if (ev?.type === "assistant" && Array.isArray(ev.message?.content) && !sawStreamDelta) {
+        const extracted = extractAnthropicTextBlocks(ev.message.content);
+        if (extracted.thinkingText && extracted.thinkingText.length > thinkingText.length) {
+          const diff = extracted.thinkingText.slice(thinkingText.length);
+          if (!thinkingStartMs) thinkingStartMs = Date.now();
+          thinkingText = appendThinkingCap(thinkingText, diff);
+          reasoningLen += diff.length;
+          pendingThinkingDelta += diff;
+        }
+        if (extracted.content && extracted.content.length > content.length) {
+          const diff = extracted.content.slice(content.length);
+          content += diff;
+          pendingCodeDelta += diff;
+        }
+        flushCliProgress(false);
+      } else if (ev?.type === "result" && typeof ev.result === "string" && ev.result.trim()) {
+        resultFallbackText = ev.result;
+      }
+
+      if (
+        allowThinkingHandoff &&
+        shouldTriggerThinkingHandoff({
+          mode,
+          contentLen: content.length,
+          reasoningLen,
+          thinkingStartMs,
+          nowMs: Date.now(),
+          maxThinkingChars,
+          maxThinkingMs
+        })
+      ) {
+        triggerHandoff("auto_budget");
+      }
+    };
+
     child.stdout.on("data", d => {
-      stdout += d.toString("utf8");
-      const now = Date.now();
-      if (typeof onProgress === "function" && now - lastCliEmit >= 300) {
-        lastCliEmit = now;
-        onProgress({ stage: "streaming", chars: stdout.length });
+      if (settled) return;
+      const chunk = d.toString("utf8");
+      if (useStreamJson) {
+        lineBuf += chunk;
+        const lines = lineBuf.split(/\r?\n/);
+        lineBuf = lines.pop() ?? "";
+        for (const ln of lines) {
+          if (settled) break;
+          parseStreamJsonLine(ln);
+        }
+      } else {
+        rawStdout += chunk;
+        content = rawStdout;
+        pendingCodeDelta += chunk;
+        flushCliProgress(false);
       }
     });
     child.stderr.on("data", d => { stderr += d.toString("utf8"); });
@@ -1913,18 +2297,153 @@ async function callLocalCli(cfg, system, messages, { mode = "fast", timeoutMs = 
     });
     child.on("close", code => {
       if (settled) return;
+      if (useStreamJson && lineBuf.trim()) parseStreamJsonLine(lineBuf);
+      flushCliProgress(true);
       settled = true;
       cleanup();
-      const out = stdout.trim();
-      if (code !== 0) reject(new Error(formatCliFailureMessage(cli, code, stderr, out)));
-      else if (!out) reject(new Error(`${cli} 返回为空（请确认服务具备网络权限且 ${cli} 已登录）`));
-      else resolve(out);
+      const out = (content || resultFallbackText || rawStdout).trim();
+      if (code !== 0) {
+        const err = new Error(formatCliFailureMessage(cli, code, stderr, out));
+        err.cliStderr = stderr;
+        reject(err);
+      } else if (!out) {
+        reject(new Error(`${cli} 返回为空（请确认服务具备网络权限且 ${cli} 已登录）`));
+      } else {
+        resolve({ content: out, thinkingText, reasoningLen, finishReason: "stop" });
+      }
     });
     if (useStdin) {
       child.stdin.write(combined, "utf8");
       child.stdin.end();
     }
   });
+}
+
+async function callLocalCli(
+  cfg,
+  system,
+  messages,
+  {
+    mode = "fast",
+    timeoutMs = 150000,
+    onProgress,
+    signal = null,
+    handoffSignal = null,
+    forceDisableThinking = false,
+    isProbe = false,
+    maxThinkingChars = null,
+    maxThinkingMs = null
+  } = {}
+) {
+  throwIfAborted(signal);
+  const cli = cfg.cliTool || "claude";
+  // Direct streaming HTTP channel when ~/.claude/settings.json points to a third-party Anthropic-compatible or DeepSeek endpoint
+  if (cli === "claude") {
+    const direct = readClaudeDirectChannel(cfg, mode);
+    if (direct?.kind === "anthropic") {
+      return await callAnthropicCompatible(direct, system, messages, {
+        mode,
+        maxTokensOverride: isProbe ? 64 : null,
+        allowContinue: !isProbe,
+        onProgress,
+        signal,
+        handoffSignal,
+        forceDisableThinking,
+        maxThinkingChars,
+        maxThinkingMs
+      });
+    }
+    if (direct?.kind === "openai") {
+      try {
+        return await callOpenAiCompatible(direct, system, messages, {
+          mode,
+          maxTokensOverride: isProbe ? 64 : null,
+          allowContinue: !isProbe,
+          onProgress,
+          signal,
+          handoffSignal,
+          forceDisableThinking,
+          maxThinkingChars,
+          maxThinkingMs
+        });
+      } catch (err) {
+        if (err?.code === "CANCELLED" || signal?.aborted) throw err;
+        // If deep reasoner exhausts reasoning budget and returns empty content, gracefully fallback to deepseek-chat with deep prompt
+        if (mode === "deep" && /额度|为空|截断/.test(err.message)) {
+          return callOpenAiCompatible({ ...direct, model: "deepseek-chat" }, system, messages, {
+            mode,
+            onProgress,
+            signal,
+            forceDisableThinking: true
+          });
+        }
+        throw err;
+      }
+    }
+  }
+
+  const useStreamJson = cli === "claude" && !isProbe;
+  let turn;
+  try {
+    turn = await spawnSingleCliTurn(cfg, system, messages, {
+      cli,
+      mode,
+      timeoutMs,
+      onProgress,
+      signal,
+      handoffSignal: forceDisableThinking ? null : handoffSignal,
+      allowThinkingHandoff: !forceDisableThinking && useStreamJson,
+      forceLowEffort: forceDisableThinking,
+      useStreamJson,
+      maxThinkingChars,
+      maxThinkingMs
+    });
+  } catch (err) {
+    // Graceful fallback if an older claude CLI version lacks --include-partial-messages / stream-json
+    if (useStreamJson && /unknown option|include-partial-messages|stream-json/i.test(String(err?.cliStderr || err?.message || ""))) {
+      turn = await spawnSingleCliTurn(cfg, system, messages, {
+        cli,
+        mode,
+        timeoutMs,
+        onProgress,
+        signal,
+        allowThinkingHandoff: false,
+        forceLowEffort: forceDisableThinking,
+        useStreamJson: false
+      });
+    } else {
+      throw err;
+    }
+  }
+
+  if (turn.finishReason === "thinking_handoff") {
+    onProgress?.({
+      stage: "handoff",
+      chars: turn.reasoningLen || turn.thinkingText?.length || 0,
+      handoffReason: turn.handoffReason || "auto_budget"
+    });
+    const workingMsgs = [...messages];
+    const handoffText = buildThinkingHandoffMessage(turn.thinkingText);
+    const lastMsg = workingMsgs[workingMsgs.length - 1];
+    if (lastMsg?.role === "user") {
+      workingMsgs[workingMsgs.length - 1] = { role: "user", content: `${lastMsg.content}\n\n${handoffText}` };
+    } else {
+      workingMsgs.push({ role: "user", content: handoffText });
+    }
+    const followUp = await spawnSingleCliTurn(cfg, system, workingMsgs, {
+      cli,
+      mode: "fast",
+      timeoutMs,
+      onProgress,
+      signal,
+      allowThinkingHandoff: false,
+      forceLowEffort: true,
+      useStreamJson
+    });
+    return followUp.content;
+  }
+
+  return turn.content;
 }
 
 async function invokeModel(cfg, system, messages, opts = {}) {
@@ -1994,6 +2513,43 @@ export async function testAiConnection(draftPatch = {}) {
 
     // Local CLI probe
     const cliTool = cfg.cliTool || "claude";
+    const directClaude = cliTool === "claude" ? readClaudeDirectChannel(cfg, "fast") : null;
+    if (directClaude?.kind === "anthropic") {
+      const endpoint = normalizeAnthropicMessagesUrl(directClaude.anthropicBaseUrl);
+      const turn = await singleAnthropicTurn(directClaude, probeSystem, probeMessages, {
+        mode: "fast",
+        maxTokensOverride: 64,
+        timeoutMs: 25000,
+        maxNetTries: 1
+      });
+      return {
+        ok: true,
+        provider: "cli",
+        cliTool,
+        model: directClaude.label,
+        endpoint,
+        latencyMs: Date.now() - t0,
+        reply: (turn.content || "").trim().slice(0, 80) || "OK"
+      };
+    }
+    if (directClaude?.kind === "openai") {
+      const endpoint = normalizeChatCompletionsUrl(directClaude.baseUrl);
+      const turn = await singleOpenAiChatTurn(directClaude, probeSystem, probeMessages, {
+        mode: "fast",
+        maxTokensOverride: 64,
+        timeoutMs: 25000,
+        maxNetTries: 1
+      });
+      return {
+        ok: true,
+        provider: "cli",
+        cliTool,
+        model: directClaude.label,
+        endpoint,
+        latencyMs: Date.now() - t0,
+        reply: (turn.content || "").trim().slice(0, 80) || "OK"
+      };
+    }
     const cliPath = findLocalCliPath(cliTool);
     if (!cliPath) {
       return {
@@ -2004,7 +2560,7 @@ export async function testAiConnection(draftPatch = {}) {
         error: `未在本机检测到 ${cliTool}，可先安装（npm run setup -- --install-cli=${cliTool}）或切换为 OpenAI / Anthropic API`
       };
     }
-    const out = await callLocalCli(cfg, probeSystem, probeMessages, { mode: "fast", timeoutMs: 35000 });
+    const out = await callLocalCli(cfg, probeSystem, probeMessages, { mode: "fast", timeoutMs: 35000, isProbe: true });
     return {
       ok: true,
       provider: "cli",
@@ -2060,16 +2616,31 @@ Rules:
   return { sectionIds: fallback, needAudio: customAudio };
 }
 
-function activeModelLabel(cfg) {
-  if (cfg.provider === "cli") return `${cfg.cliTool || "claude"} CLI`;
+export function activeModelLabel(cfg, mode = "fast") {
+  if (cfg.provider === "cli") {
+    const cli = cfg.cliTool || "claude";
+    if (cli === "claude") {
+      const direct = readClaudeDirectChannel(cfg, mode);
+      if (direct?.label) return direct.label;
+    }
+    return `${cli} CLI`;
+  }
   if (cfg.provider === "anthropic") return cfg.anthropicModel || "Anthropic";
   return cfg.model || "OpenAI";
 }
 
-function makeProgressEmitter(onProgress, cfg, mode) {
-  const model = activeModelLabel(cfg);
+function makeProgressEmitter(onProgress, cfg, mode, runTrace = null) {
+  const model = activeModelLabel(cfg, mode);
   const modeTag = mode === "deep" ? "深度" : "快速";
   return ev => {
+    if (runTrace) {
+      if (typeof ev.thinkingDelta === "string" && ev.thinkingDelta.length > 0) {
+        runTrace.thinkingText = appendThinkingCap(runTrace.thinkingText, ev.thinkingDelta, 16000);
+      }
+      if (typeof ev.codeDelta === "string" && ev.codeDelta.length > 0) {
+        runTrace.partialCode = appendThinkingCap(runTrace.partialCode, ev.codeDelta, 28000);
+      }
+    }
     if (typeof onProgress !== "function") return;
     let text = ev.text || "";
     if (!text) {
@@ -2080,7 +2651,15 @@ function makeProgressEmitter(onProgress, cfg, mode) {
       } else if (ev.stage === "thinking") {
         text = `[${modeTag}] ${model} 思考中 (${ev.chars} 字符)...`;
       } else if (ev.stage === "handoff") {
-        text = `[${modeTag}] 已保留思考方案 (${ev.chars || 0} 字符)，正在直接生成代码...`;
+        if (ev.handoffReason === "manual") {
+          text = `[${modeTag}] 已手动结束思考 (${ev.chars || 0} 字符)，正在直接生成代码...`;
+        } else if (ev.handoffReason === "resume") {
+          text = `[${modeTag}] 已载入已有思考方案 (${ev.chars || 0} 字符)，跳过思考直接生成代码...`;
+        } else if (ev.handoffReason === "timeout_salvage") {
+          text = `[${modeTag}] 思考耗时较长，已保留方案 (${ev.chars || 0} 字符) 并切入代码生成...`;
+        } else {
+          text = `[${modeTag}] 已保留思考方案 (${ev.chars || 0} 字符)，正在直接生成代码...`;
+        }
       } else if (ev.stage === "streaming") {
         text = `[${modeTag}] 正在接收代码 (${ev.chars} 字符)...`;
       } else if (ev.stage === "continue") {
@@ -2097,12 +2676,46 @@ function makeProgressEmitter(onProgress, cfg, mode) {
   };
 }
 
-async function runSurgicalEdit({ cfg, kind, uniqueId, existingCode, prompt, mode = "fast", customAudio = false, sketchContext = null, onProgress = null, signal = null }) {
-  if (signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+async function runSurgicalEdit({
+  cfg,
+  kind,
+  uniqueId,
+  existingCode,
+  prompt,
+  mode = "fast",
+  customAudio = false,
+  sketchContext = null,
+  resumeThinking = "",
+  resumeCode = "",
+  onProgress = null,
+  signal = null,
+  handoffSignal = null
+}) {
+  const initialThinking = String(resumeThinking || "").trim();
+  const runTrace = {
+    thinkingText: initialThinking,
+    partialCode: String(resumeCode || "").trim(),
+    model: activeModelLabel(cfg, mode),
+    mode,
+    targetKind: kind
+  };
+  const buildResumeDraft = () => (
+    runTrace.thinkingText.trim()
+      ? {
+          thinkingText: runTrace.thinkingText.trim(),
+          partialCode: runTrace.partialCode.trim(),
+          model: runTrace.model,
+          mode,
+          targetKind: kind,
+          prompt
+        }
+      : null
+  );
+  if (signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
   const tStart = Date.now();
   let llmMs = 0;
   let sandboxMs = 0;
-  const emit = makeProgressEmitter(onProgress, cfg, mode);
+  const emit = makeProgressEmitter(onProgress, cfg, mode, runTrace);
   const sections = indexModuleSections(existingCode);
   const lineCount = existingCode.split(/\r?\n/).length;
 
@@ -2117,7 +2730,7 @@ async function runSurgicalEdit({ cfg, kind, uniqueId, existingCode, prompt, mode
       selectedIds = loc.sectionIds;
       needAudio = loc.needAudio || selectedIds.some(id => id.startsWith("audioFx"));
     } catch (err) {
-      if (err?.code === "CANCELLED" || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+      if (err?.code === "CANCELLED" || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
     }
     // If customAudio is requested on a file that doesn't have audioFx yet, include the tail of export default
     if (customAudio && !sections.some(s => s.kind === "audioFx")) {
@@ -2163,24 +2776,34 @@ replacement lines
 - Keep id strictly equal to "${uniqueId}". Only import from "/sdk/core/{math,bezier,timeline,ribbon,index-surface}.js".`;
 
   const sketchRef = formatSketchBlueprint(sketchContext);
+  const baseEditContent = `以下是已精准定位的相关代码片段（总计 ${lineCount} 行，无关段落已折叠保留原样）：\n\`\`\`js\n${focusedSource}\n\`\`\`\n\n${sketchRef ? `当前画板多曲线参考蓝图：\n${sketchRef}\n\n` : ""}用户修改意见：${prompt}\n请输出精准的 <<<SEARCH ... === ... >>> 补丁块完成修改。`;
   const messages = [{
     role: "user",
-    content: `以下是已精准定位的相关代码片段（总计 ${lineCount} 行，无关段落已折叠保留原样）：\n\`\`\`js\n${focusedSource}\n\`\`\`\n\n${sketchRef ? `当前画板多曲线参考蓝图：\n${sketchRef}\n\n` : ""}用户修改意见：${prompt}\n请输出精准的 <<<SEARCH ... === ... >>> 补丁块完成修改。`
+    content: initialThinking ? `${baseEditContent}\n\n${buildThinkingHandoffMessage(initialThinking)}` : baseEditContent
   }];
+  if (initialThinking) {
+    emit({ stage: "handoff", chars: initialThinking.length, handoffReason: "resume" });
+  }
 
   let lastError = "";
   for (let attempt = 1; attempt <= 3; attempt++) {
-    if (signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+    if (signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
     let raw = "";
     const tLlm = Date.now();
     emit({ stage: "llm_wait", attempt });
     try {
-      raw = await invokeModel(cfg, system, messages, { mode, onProgress: ev => emit({ ...ev, attempt }), signal });
+      raw = await invokeModel(cfg, system, messages, {
+        mode,
+        onProgress: ev => emit({ ...ev, attempt }),
+        signal,
+        handoffSignal: initialThinking ? null : handoffSignal,
+        forceDisableThinking: Boolean(initialThinking) || attempt > 1
+      });
       llmMs += Date.now() - tLlm;
     } catch (err) {
       llmMs += Date.now() - tLlm;
-      if (err?.code === "CANCELLED" || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
-      if (err?.nonRetryable) return { ok: false, error: err.message };
+      if (err?.code === "CANCELLED" || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
+      if (err?.nonRetryable) return { ok: false, error: err.message, resumeDraft: buildResumeDraft() };
       lastError = err?.message || String(err);
       if (attempt < 3) {
         emit({ stage: "retry", attempt, reason: lastError });
@@ -2193,7 +2816,7 @@ replacement lines
         }
         continue;
       }
-      return { ok: false, error: lastError };
+      return { ok: false, error: lastError, resumeDraft: buildResumeDraft() };
     }
     const patchRes = parseAndApplyPatches(existingCode, raw);
     if (!patchRes.ok) {
@@ -2221,7 +2844,7 @@ replacement lines
     const tSb = Date.now();
     const sandbox = await runSandboxTest(normalized, kind, 2500, customAudio, signal);
     sandboxMs += Date.now() - tSb;
-    if (sandbox.cancelled || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+    if (sandbox.cancelled || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
     if (!sandbox.ok) {
       lastError = `Sandbox render test failed: ${sandbox.error}`;
       emit({ stage: "retry", attempt, reason: sandbox.error });
@@ -2272,7 +2895,7 @@ replacement lines
     };
   }
 
-  return { ok: false, error: lastError || "Surgical edit failed after 3 attempts" };
+  return { ok: false, error: lastError || "Surgical edit failed after 3 attempts", resumeDraft: buildResumeDraft() };
 }
 
 /**
@@ -2286,47 +2909,96 @@ export async function generateVfxAsset({
   editAsset = null,
   sketchContext = null,
   regenerateWithSketch = false,
+  resumeThinking = "",
+  resumeCode = "",
   configOverride = null,
   onProgress = null,
-  signal = null
+  signal = null,
+  handoffSignal = null
 }) {
-  if (signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
-  const tStart = Date.now();
-  let llmMs = 0;
-  let sandboxMs = 0;
   const cfg = { ...readAiConfig(), ...(configOverride || {}) };
-  const emit = makeProgressEmitter(onProgress, cfg, mode);
   const isEdit = Boolean(editAsset?.kind && editAsset?.id);
   const resolvedKind = isEdit ? editAsset.kind : targetKind;
   const uniqueId = isEdit ? editAsset.id : `ai_${resolvedKind}_${Date.now().toString(36)}`;
+  const initialThinking = String(resumeThinking || "").trim();
+  const runTrace = {
+    thinkingText: initialThinking,
+    partialCode: String(resumeCode || "").trim(),
+    model: activeModelLabel(cfg, mode),
+    mode,
+    targetKind: resolvedKind
+  };
+  const buildResumeDraft = () => (
+    runTrace.thinkingText.trim()
+      ? {
+          thinkingText: runTrace.thinkingText.trim(),
+          partialCode: runTrace.partialCode.trim(),
+          model: runTrace.model,
+          mode,
+          targetKind: resolvedKind,
+          prompt
+        }
+      : null
+  );
+  if (signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
+  const tStart = Date.now();
+  let llmMs = 0;
+  let sandboxMs = 0;
+  const emit = makeProgressEmitter(onProgress, cfg, mode, runTrace);
 
   let prevSourceForBackup = "";
   if (isEdit) {
     const existingCode = getGeneratedModuleSource(editAsset.kind, editAsset.id) || "";
     if (!existingCode) throw new Error(`找不到要编辑的 AI 资产源码 (${editAsset.kind}/${editAsset.id})`);
     if (!regenerateWithSketch) {
-      return runSurgicalEdit({ cfg, kind: resolvedKind, uniqueId, existingCode, prompt, mode, customAudio, sketchContext, onProgress, signal });
+      return runSurgicalEdit({
+        cfg,
+        kind: resolvedKind,
+        uniqueId,
+        existingCode,
+        prompt,
+        mode,
+        customAudio,
+        sketchContext,
+        resumeThinking,
+        resumeCode,
+        onProgress,
+        signal,
+        handoffSignal
+      });
     }
     prevSourceForBackup = existingCode;
   }
 
   const built = buildPromptForTarget(resolvedKind, prompt, uniqueId, { mode, existingCode: "", customAudio, sketchContext });
 
-  const messages = [{ role: "user", content: built.user }];
+  const messages = [{
+    role: "user",
+    content: initialThinking ? `${built.user}\n\n${buildThinkingHandoffMessage(initialThinking)}` : built.user
+  }];
+  if (initialThinking) {
+    emit({ stage: "handoff", chars: initialThinking.length, handoffReason: "resume" });
+  }
   let lastError = "";
 
   for (let attempt = 1; attempt <= 3; attempt++) {
-    if (signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+    if (signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
     let raw = "";
     const tLlm = Date.now();
     emit({ stage: "llm_wait", attempt });
     try {
-      raw = await invokeModel(cfg, built.system, messages, { mode, onProgress: ev => emit({ ...ev, attempt }), signal });
+      raw = await invokeModel(cfg, built.system, messages, {
+        mode,
+        onProgress: ev => emit({ ...ev, attempt }),
+        signal,
+        handoffSignal: initialThinking ? null : handoffSignal,
+        forceDisableThinking: Boolean(initialThinking) || attempt > 1
+      });
       llmMs += Date.now() - tLlm;
     } catch (err) {
       llmMs += Date.now() - tLlm;
-      if (err?.code === "CANCELLED" || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
-      if (err?.nonRetryable) return { ok: false, error: err.message };
+      if (err?.code === "CANCELLED" || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
+      if (err?.nonRetryable) return { ok: false, error: err.message, resumeDraft: buildResumeDraft() };
       lastError = err?.message || String(err);
       if (attempt < 3) {
         emit({ stage: "retry", attempt, reason: lastError });
@@ -2341,7 +3013,7 @@ export async function generateVfxAsset({
         }
         continue;
       }
-      return { ok: false, error: lastError };
+      return { ok: false, error: lastError, resumeDraft: buildResumeDraft() };
     }
     const extracted = extractCodeBlock(raw);
 
@@ -2394,7 +3066,7 @@ export async function generateVfxAsset({
     const tSb = Date.now();
     const sandbox = await runSandboxTest(normalized, resolvedKind, 2500, customAudio, signal);
     sandboxMs += Date.now() - tSb;
-    if (sandbox.cancelled || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成" };
+    if (sandbox.cancelled || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
     if (!sandbox.ok) {
       lastError = `Sandbox render test failed: ${sandbox.error}`;
       emit({ stage: "retry", attempt, reason: sandbox.error });
@@ -2446,5 +3118,5 @@ export async function generateVfxAsset({
     };
   }
 
-  return { ok: false, error: lastError || "Generation failed after 3 attempts" };
+  return { ok: false, error: lastError || "Generation failed after 3 attempts", resumeDraft: buildResumeDraft() };
 }

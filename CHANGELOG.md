@@ -6,6 +6,14 @@
 
 ## 2026-12-04
 
+### 23:34 — 打破 AI 生成黑盒：可展开实时详情抽屉、手动切入出代码、思考草稿接续与 Claude 配置直连
+- **新增**：`vfx-studio/app/ai-trace-panel.js` 并在右键文生弹窗（`gen-popover.js`）与多曲线画板弹窗（`sketch-shape-modal.js`）全量接入可展开「详情 ▾」实时抽屉，支持在生成中及结束后随时查看实时滚动的 **思考过程**、**生成代码**、**阶段日志（含耗时与重试原因）** 并一键复制，且展开时自动约束弹窗留在视口内。
+- **新增**：思考阶段实时接管与断点续跑机制：
+  - 后端 `/api/generate` 首帧下发 `meta.jobId`，新增 `POST /api/generate/handoff` 实时接管接口；思考进行中前端状态条出现「立即出代码」按钮，点击即可立刻保留已有思路并切入禁思考代码直出轮次，无需被动等待。
+  - 无论手动取消、超时还是沙箱重试失败，前后端都会保留本次已捕获的思考方案（`resumeDraft`），状态条自动展示「基于已思考继续生成」按钮，且详情抽屉内的思考方案支持直接查看与微调后再跳过思考直出代码。
+- **修复**：`vfx-studio/ai/generator.mjs` 将 `readClaudeDirectChannel()` 从仅限 DeepSeek 扩展至 `~/.claude/settings.json` 中配置的任意第三方 Anthropic 兼容端点（如 `https://api.minimax.cn/anthropic`，自动剥离 Claude Code 的 `[1M]`/`[200k]` 后缀并明确标注为 `模型名 (Claude配置直连)`），解决选用 `本机 CLI (claude)` 通道时绕过思考预算与接力保护导致 `150s` 硬超时强杀的问题；同时将原生 `claude CLI` 升级为 `--output-format stream-json --verbose --include-partial-messages` 实时流式解析（不兼容旧版自动回退 `text`）。
+- **优化**：收紧慢推理模型的自动思考接力阈值（深度模式 `5500 字符 / 55s`，快速模式 `2400 字符 / 25s`），并修复 Node 24 下中止流读取时 `reader.cancel()` 返回已拒绝 Promise 的潜在未捕获异常。
+
 ### 22:42 — 修复 Anthropic 兼容通道无止境思考卡顿，新增「零浪费思考接力」与预算控制
 - **修复**：`vfx-studio/ai/generator.mjs` 为 Anthropic 兼容通道补齐 `thinking` 思考预算控制：快速模式、连通性测试与思考接力轮次自动下发 `thinking: { type: "disabled" }`；深度模式针对推理模型下发 `thinking: { type: "enabled", budget_tokens: 2048 }`（自动满足 `max_tokens > budget_tokens` 并按 Anthropic 规范省略 `temperature`），遇到不兼容中转站返回 `HTTP 400` 时自动解析上下限或剔除 `thinking` 字段无缝重试。
 - **修复**：扩展 `isReasoningModelName()`，将 `MiniMax-M2/M4`（`minimax-m\d`）与 `Kimi-K2` 纳入推理模型识别。

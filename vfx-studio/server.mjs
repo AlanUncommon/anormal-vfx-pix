@@ -23,8 +23,11 @@ import {
   deleteGeneratedAsset,
   revertGeneratedAsset,
   getGeneratedModuleSource,
+  activeModelLabel,
   generateVfxAsset
 } from "./ai/generator.mjs";
+
+const activeGenerateJobs = new Map();
 
 const IS_WIN = process.platform === "win32";
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -632,6 +635,17 @@ async function handleApi(req, res, urlObj) {
       });
     }
 
+    if (pathname === "/api/generate/handoff" && method === "POST") {
+      const body = await readJsonBody(req);
+      const jobId = String(body?.jobId || "").trim();
+      const job = jobId ? activeGenerateJobs.get(jobId) : null;
+      if (!job) {
+        return sendJson(res, 404, { ok: false, error: "当前没有进行中的生成任务" });
+      }
+      try { job.handoffCtrl.abort(); } catch {}
+      return sendJson(res, 200, { ok: true, jobId });
+    }
+
     if (pathname === "/api/generate" && method === "POST") {
       const body = await readJsonBody(req);
       const prompt = (body?.prompt || "").trim();
@@ -641,6 +655,8 @@ async function handleApi(req, res, urlObj) {
       const editAsset = body?.editAsset || null;
       const sketchContext = body?.sketchContext || null;
       const regenerateWithSketch = Boolean(body?.regenerateWithSketch);
+      const resumeThinking = typeof body?.resumeThinking === "string" ? body.resumeThinking : "";
+      const resumeCode = typeof body?.resumeCode === "string" ? body.resumeCode : "";
       if (!prompt && !sketchContext?.curves?.length) {
         return sendJson(res, 400, { ok: false, error: "请输入特效描述提示词或绘制曲线" });
       }
@@ -657,7 +673,15 @@ async function handleApi(req, res, urlObj) {
         "X-Accel-Buffering": "no"
       });
       if (!wantsNdjson) res.write(" ");
+      const jobId = `gen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
       const reqAbort = new AbortController();
+      const handoffCtrl = new AbortController();
+      activeGenerateJobs.set(jobId, { handoffCtrl, abortCtrl: reqAbort, createdAt: Date.now() });
+      if (wantsNdjson) {
+        let modelLabel = "";
+        try { modelLabel = activeModelLabel(readAiConfig(), mode); } catch {}
+        writeNdjson({ type: "meta", jobId, mode, targetKind, model: modelLabel });
+      }
       const hb = setInterval(() => {
         if (res.writableEnded || res.destroyed) return;
         if (wantsNdjson) writeNdjson({ type: "ping" });
@@ -665,6 +689,7 @@ async function handleApi(req, res, urlObj) {
       }, 10000);
       res.on("close", () => {
         clearInterval(hb);
+        activeGenerateJobs.delete(jobId);
         if (!res.writableEnded) reqAbort.abort();
       });
       try {
@@ -676,7 +701,10 @@ async function handleApi(req, res, urlObj) {
           editAsset,
           sketchContext,
           regenerateWithSketch,
+          resumeThinking,
+          resumeCode,
           signal: reqAbort.signal,
+          handoffSignal: handoffCtrl.signal,
           onProgress: wantsNdjson ? ev => writeNdjson({ type: "progress", ...ev }) : null
         });
         if (!res.writableEnded && !res.destroyed) {
@@ -699,6 +727,7 @@ async function handleApi(req, res, urlObj) {
         }
       } finally {
         clearInterval(hb);
+        activeGenerateJobs.delete(jobId);
       }
       return;
     }
