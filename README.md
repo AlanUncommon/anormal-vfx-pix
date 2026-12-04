@@ -1,13 +1,40 @@
 # Anormal VFX Pix — 白模四层可组合像素特效引擎与 AI 锻造工作室
 
 **零外部依赖、纯 ES Module** 的程序化像素游戏特效（Pixel VFX）与同步程序化音效（DSP SFX）创作系统。  
-采用**「色板 → 元素粒子 → 动态修饰 → 形态对象」**正交四层白模架构，内置可视化节点编排器 **VFX Studio**、多曲线/可旋转椭圆分镜画板、AI 文生特效管道与 Agent Skill。
+采用**「色板 → 元素粒子 → 动态修饰 → 形态对象」**正交四层白模架构，内置可视化节点编排器 **VFX Studio**、多曲线/可旋转椭圆分镜画板、AI 文生特效管道、Agent Skill 以及 **Minecraft（NetEase / 基岩版）2D/3D 导出与 WebGL1 实时预览管线**。
+
+---
+
+## 最新更新说明 (What's New)
+
+- **Minecraft 2D/3D 桥接与 5-Pass 深度后处理管线（PR #1 · Contributed by [@Moki-fit](https://github.com/Moki-fit)）**：
+  - 新增 `vfx.mjs mc`（2D 翻转书粒子条带图集 + `particle.json` + WAV + `sound_definitions` 增量合并）与 `vfx.mjs mc3d`（参数化 `poly_mesh` + ES100/ES300 GLSL + 5-Pass 深度后处理 + Python 2.7 ModSDK 运行时 + 静态校验器）。
+  - VFX Studio 右侧舞台默认保持 **2D 像素** 预览，支持一键切换（打开 `mc3d` 模板自动切换）至 **3D MC** WebGL1 实时体素场景，内置 6 种 MC 3D 着色器节点、6 种深度后处理节点与 3 套 MC 3D 模板，并在无 WebGL1 环境下自动回退 2D。
+- **统一 AI 通道配置与流式生成加固**：
+  - 顶部常驻「AI 配置」弹窗，支持 **本机 CLI**（自动扫描 `claude` / `codex` / `gemini`）、**OpenAI 兼容 API** 与 **Anthropic 兼容 Messages API**，内置一键「测试连通性」。
+  - 全面升级为 SSE 流式传输 + 实时阶段进度显示 + 截断自动续写 + **5 帧沙箱视觉质量门禁** + 全链路一键「取消」。
+- **Windows / macOS / Linux 跨平台环境一键适配**：
+  - 新增 `npm run doctor` / `npm run setup` 零依赖环境检测与自动修复 CLI（含 `ffmpeg` 自动安装与路径探测），并新增 4 套 Boss 级旗舰白模主体。
+
+完整按时间倒序的缺陷修复与版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
 ## 特效展示 (Showcase)
 
-### 程序化像素特效样例（原生像素渲染 + 同步 DSP 音效）
+### 旗舰像素爆发主体（2D 白模四层引擎 + 同步 DSP 音效）
+
+| 太虚万剑归宗 (Celestial Sword Array) | 九天雷龙降世 (Heavenly Thunder Dragon) | 终焉奇点·天蚀崩界 (Singularity Eclipse) |
+| :---: | :---: | :---: |
+| ![Celestial Sword Array](docs/assets/celestial_sword_array.gif) | ![Heavenly Thunder Dragon](docs/assets/heavenly_thunder_dragon.gif) | ![Singularity Eclipse](docs/assets/singularity_eclipse.gif) |
+
+### Minecraft 3D 网格与 5-Pass 深度后处理（WebGL1 实时渲染 · by [@Moki-fit](https://github.com/Moki-fit)）
+
+| 3D 炽焰斩击 (MC Molten Slash) | 3D 水墨流金月刃 (MC Ink & Gold Crescent) | 3D 六边形晶盾与光束 (MC Hex Aegis & Beam) |
+| :---: | :---: | :---: |
+| ![MC 3D Molten Slash](docs/assets/mc3d_molten_slash.gif) | ![MC 3D Ink Gold Crescent](docs/assets/mc3d_ink_gold_crescent.gif) | ![MC 3D Hex Aegis Beam](docs/assets/mc3d_hex_aegis_beam.gif) |
+
+### 经典像素特效样例
 
 | 次元斩击 (Dimensional Slash) | 虚空黑洞 (Black Hole) | 仙侠万剑阵 (Xianxia Sword Array) |
 | :---: | :---: | :---: |
@@ -15,15 +42,19 @@
 
 ### VFX Studio 可视化工作室
 
-**三栏节点编排与实时舞台预览**（支持纯特效 / 角色锚点预览、白模视图、序列帧与透明高清 MP4/PNG/WAV 一键导出）：
+**3D MC 着色器与 5-Pass 深度后处理实时编排**（默认 2D 像素视图，支持一键切换 `3D MC` 实时体素舞台并导出完整 RP + BP）：
+
+![VFX Studio 3D MC Preview](docs/assets/studio_mc3d_preview.png)
+
+**三栏节点编排与 2D 实时舞台预览**（支持纯特效 / 角色锚点预览、白模视图、序列帧与透明高清 MP4/PNG/WAV 一键导出）：
 
 ![VFX Studio Canvas](docs/assets/studio_canvas.png)
 
-**多曲线 & 可旋转椭圆范围画板**（自由手绘 100% 平滑样条 + 稀疏锚点微调 + 中心拖拽旋转椭圆范围 + `Ctrl+Z` 撤销 + 文生特效 / 预设笔触双模式拆分）：
+**多曲线 & 可旋转椭圆范围画板**（自由手绘自动平滑纠偏 + 稀疏锚点微调 + 中心拖拽旋转椭圆范围 + 多轨帧时间轴 + `Ctrl+Z` 撤销 + 文生特效 / 预设笔触双模式拆分）：
 
 ![Multi-Curve Sketch Studio](docs/assets/sketch_studio.png)
 
-**右键画布文生特效节点**（按类型自动加载对应子 Skill + 静态安全门禁 + 3 帧沙箱验收 + 零刷新热加载 + 局部精准修改与一键撤销）：
+**右键画布文生特效节点**（按类型自动加载对应子 Skill + 静态安全门禁 + 5 帧沙箱视觉验收 + 零刷新热加载 + 局部精准修改与一键撤销）：
 
 ![Text-to-VFX Popover](docs/assets/text_to_vfx.png)
 
@@ -41,12 +72,14 @@
    - **圆 / 椭圆范围工具**：以圆心向外拖拽生成圆形（按住 `Shift`）或椭圆轮廓，支持中心平移、横纵半径缩放与自由角度旋转，专为地面法阵、冲击波、护盾等区域特效设计。
    - **双模式拆分**：**「文生特效」**模式将多条轨迹/范围坐标、时间帧与自然语言备注直接打包驱动 `body-design` + `audio-design` Skill；**「预设笔触」**模式直接渲染并保存为可复用形态预设。
 3. **AI 文生特效 & 精准局部修改**
-   - 支持 **本机 CLI**（`claude` / `codex` / `gemini`）与 **OpenAI 兼容 HTTP API** 双通道。
-   - 支持 **快速 / 深度** 两档生成模式、可选联读 `audio-design` Skill 生成专属 `audioFx()` 程序化 DSP 音效。
+   - 统一顶部「AI 配置」弹窗，支持 **本机 CLI**（自动检测 `claude` / `codex` / `gemini`）、**OpenAI 兼容 API** 与 **Anthropic 兼容 Messages API** 三通道及连通性测试。
+   - 支持 **快速 / 深度** 两档生成模式、SSE 实时进度流、一键取消、以及可选联读 `audio-design` Skill 生成专属 `audioFx()` 程序化 DSP 音效。
    - 内置 `// @section` 代码区块索引与 `SEARCH/REPLACE` 局部补丁修改引擎，修改后自动备份支持一键撤销回退。
-   - 所有生成代码均经静态安全扫描 + 独立 Node `worker_threads` 3 帧沙箱实跑验收，通过后零刷新热加载至节点库与画布。
+   - 所有生成代码均经静态安全扫描 + 独立 Node `worker_threads` **5 帧沙箱视觉质量门禁**实跑验收，通过后零刷新热加载至节点库与画布。
 4. **遥测驱动三层程序化音效 (DSP)**
    - 由视觉渲染帧自动输出 `impact / energy / headX / headY` 遥测曲线，实时烘焙 44.1kHz 立体声 WAV 音效，并在导出透明高清 MP4 时自动封装音画同步轨道。
+5. **Minecraft（NetEase / 基岩版）2D & 3D 导出桥接**
+   - 支持离线导出 2D 翻转书粒子（`vfx.mjs mc`）与 3D 参数化网格 + ES100/ES300 GLSL + 5-Pass 深度后处理 + Python 2.7 ModSDK 运行时（`vfx.mjs mc3d`），并在 Studio 内提供 `3D MC` 实时 WebGL1 预览切换。
 
 ---
 
@@ -142,6 +175,17 @@ node vfx-studio/sdk/cli/vfx.mjs mc3d vfx-studio/sdk/templates/mc3d_molten_slash.
 ├── .agents/skills/                 # AI 锻造配套子 Skill（body/texture/trait/element/audio-design）
 └── docs/assets/                    # README 展示用动图与界面截图
 ```
+
+---
+
+## 贡献者 (Contributors)
+
+感谢为 **Anormal VFX Pix** 贡献代码、特效管线与改进建议的开发者：
+
+| 贡献者 | 主要贡献 |
+| :--- | :--- |
+| **[@AlanUncommon](https://github.com/AlanUncommon)** | 项目发起人与核心作者：四层白模像素特效引擎、程序化 DSP 音效引擎、VFX Studio 节点画布、多曲线/椭圆画板、统一 AI 锻造与 5 帧沙箱管线、跨平台 `doctor`/`setup` CLI |
+| **[@Moki-fit](https://github.com/Moki-fit)** | **PR #1**：集成 Minecraft（NetEase / 基岩版）2D 翻转书粒子导出（`vfx.mjs mc`）、3D 参数化网格 / ES100 GLSL / 5-Pass 深度后处理 / Python 2.7 ModSDK 导出管线（`vfx.mjs mc3d`）及 WebGL1 实时 `3D MC` 舞台预览 |
 
 ---
 

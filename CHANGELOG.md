@@ -6,8 +6,14 @@
 
 ## 2026-12-04
 
+### 15:18 — 新增旗舰 2D 与 MC 3D 展示动图、修复 3D 节点样式与缺失导入、标明贡献者
+- **修复**：`vfx-studio/sdk/mc3d/mesh-builder.js` 补齐 `BEAM_DEFAULTS` 与 `EMITTER_DEFAULTS` 导入，修复打开含 `beam` / `emitter` 层的 3D 模板（如 `mc3d_hex_aegis_beam.vfx.json`）时报错的问题。
+- **修复**：`vfx-studio/app/styles.css` 补齐 `.gnode-mc_shader`（`252px`）与 `.gnode-mc_postfx`（`238px`）节点卡片宽度定义，修复 MC 3D 节点标题中文竖排折行问题。
+- **新增**：生成并收录 6 套全新展示动图与 1 张 3D 工作室全界面截图至 `docs/assets/`（旗舰 2D：`celestial_sword_array.gif` / `heavenly_thunder_dragon.gif` / `singularity_eclipse.gif`；MC 3D WebGL1 实时录制：`mc3d_molten_slash.gif` / `mc3d_ink_gold_crescent.gif` / `mc3d_hex_aegis_beam.gif` + `studio_mc3d_preview.png`）。
+- **文档**：在 `README.md` 新增「最新更新说明 (What's New)」与「贡献者 (Contributors)」专栏，标明核心作者 **[@AlanUncommon](https://github.com/AlanUncommon)** 与 PR #1 贡献者 **[@Moki-fit](https://github.com/Moki-fit)**。
+
 ### 15:05 — 合入 PR #1（Minecraft 2D/3D 桥接管线）并完成体验与安全加固
-- **新增（PR #1 by Moki-fit）**：集成我的世界（NetEase / 基岩版）2D 翻转书粒子导出（`vfx.mjs mc`）与 3D 参数化网格 + ES100/ES300 GLSL + 5-Pass 深度后处理 + Python 2.7 ModSDK 导出管线（`vfx.mjs mc3d` 与 Studio `3D MC` WebGL1 实时预览），同时同步保留特性分支 `feat/minecraft-bridge`。
+- **新增（PR #1 by [@Moki-fit](https://github.com/Moki-fit)）**：集成我的世界（NetEase / 基岩版）2D 翻转书粒子导出（`vfx.mjs mc`）与 3D 参数化网格 + ES100/ES300 GLSL + 5-Pass 深度后处理 + Python 2.7 ModSDK 导出管线（`vfx.mjs mc3d` 与 Studio `3D MC` WebGL1 实时预览），同时同步保留特性分支 `feat/minecraft-bridge`。
 - **修复**：将 VFX Studio 默认预览舞台恢复为 **2D 像素** 视图，仅在打开 `pipeline: "mc3d"` 模板或手动切换 `3D MC` 时惰性初始化 WebGL1 渲染器并展示「导出 MC 3D (RP+BP)」按钮；若浏览器不支持 WebGL1 则自动回退至 2D 像素预览并给出提示。
 - **修复**：加固 `POST /api/export/mc3d`，改为统一使用跨平台 `isSubPath()` 校验导出路径边界，并通过 `buildServerRegistry()` 动态加载用户自定义色板与 AI 生成资产，避免导出 AI 新主体时缺失资产。
 - **清理**：脱敏 `vfx-studio/docs/minecraft-bridge.md`、`SKILL.md` 及相关注释中的私有本机磁盘路径与外部工程名称。
