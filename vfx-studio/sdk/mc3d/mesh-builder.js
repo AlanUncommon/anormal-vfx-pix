@@ -8,6 +8,8 @@ import { ArcCurve } from "../core/bezier.js";
 import { buildRibbon, edgesAt } from "../core/ribbon.js";
 import { sampleCatmullRom, sampleEllipsePoints } from "../core/custom-shape.js";
 import { evalProjectilePoint, PROJECTILE_DEFAULTS } from "../core/projectile.js";
+import { BEAM_DEFAULTS } from "../core/beam.js";
+import { EMITTER_DEFAULTS } from "../core/emitter.js";
 
 function rotX(v, rad) {
   const c = Math.cos(rad), s = Math.sin(rad);
