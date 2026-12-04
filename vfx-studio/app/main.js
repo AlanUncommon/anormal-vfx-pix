@@ -175,7 +175,11 @@ function rebakeActiveFile(sync = false) {
   if (!tab) return;
   const store = tab.store;
   const compiled = compileFile(store.file, registry);
-  bakeRuntimeKey("__file_stage__", compiled, { sync });
+  stagePanel?.refreshMc3dScene(registry, getRuntime("__file_stage__")?.render || null);
+  bakeRuntimeKey("__file_stage__", compiled, {
+    sync,
+    onDone: rt => stagePanel?.refreshMc3dScene(registry, rt?.render || null)
+  });
   for (const n of store.nodes) {
     if (n.type === "ribbon" || n.type === "curve") {
       bakeRuntimeKey(n.id, compileStandaloneCurveNode(store.graph, n), { sync });
@@ -215,7 +219,9 @@ const tabs = new TabManager({
       if (reason === "graph" || reason === "wires") {
         canvas.rebuildNodes();
       }
-      if (reason !== "move") {
+      if (reason === "mc3d_param") {
+        stagePanel.refreshMc3dScene(registry, getRuntime("__file_stage__")?.render || null);
+      } else if (reason !== "move") {
         rebakeActiveFile(reason === "param");
         stagePanel.syncMeta();
       }
@@ -447,7 +453,7 @@ const modal = new CurveEditorModal(null, {
   onLayerChanged: (_pid, full) => {
     const tab = tabs.activeTab;
     if (!tab) return;
-    if (!full && tab.store.file.pipeline === "pixel") {
+    if (!full && (tab.store.file.pipeline === "pixel" || tab.store.file.pipeline === "mc3d")) {
       // Fast single-frame preview during handle drag
       const rt = getRuntime("__file_stage__");
       if (rt?.render) {
@@ -489,6 +495,7 @@ const stagePanel = new StagePanel({
       else if (!muted && playing) auditionCurrentFile();
     },
     onPlayAudio: () => auditionCurrentFile(),
+    onExportMc3d: () => exportCurrentMc3d(),
     onExportPng: () => exportCurrentPng(),
     onExportWav: () => exportCurrentWav(),
     onExportMp4: () => exportCurrentMp4()
@@ -898,6 +905,23 @@ function exportCurrentPng() {
   }, "image/png");
 }
 
+async function exportCurrentMc3d() {
+  const tab = tabs.activeTab;
+  if (!tab) return;
+  const btn = document.getElementById("sp-btn-mc3d");
+  if (btn) { btn.disabled = true; btn.textContent = "导出 MC 3D 中..."; }
+  try {
+    const res = await fsClient.exportMc3d(tab.store.file, { namespace: "pixvfx" });
+    const chk = res.validation?.checks || {};
+    const status = res.ok ? "校验通过" : `校验警告(${res.validation?.errors?.length || 0})`;
+    showToast(`已导出 MC 3D RP+BP → ${res.relOutDir}（${status} · ${chk.glslFilesChecked || 0} 着色器）`);
+  } catch (err) {
+    showToast(`导出 MC 3D 失败：${err.message}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "导出 MC 3D (RP+BP)"; }
+  }
+}
+
 function tidyActiveGraph() {
   const s = tabs.activeTab?.store;
   if (!s) return;
@@ -1102,7 +1126,7 @@ function loop(now) {
         rt.acc %= step;
         const nextF = (rt.frame + 1) % rt.render.frameCount;
         rt.frame = nextF;
-        if (key === "__file_stage__" && nextF === 0 && rt.baked && tabs.activeTab?.store.file.pipeline === "pixel") {
+        if (key === "__file_stage__" && nextF === 0 && rt.baked && (tabs.activeTab?.store.file.pipeline === "pixel" || tabs.activeTab?.store.file.pipeline === "mc3d")) {
           playStereoBuffer(rt.baked.wetL, rt.baked.wetR);
         }
       }
@@ -1119,4 +1143,4 @@ function loop(now) {
 boot();
 requestAnimationFrame(loop);
 
-window.__vfxStudio = { fsClient, tabs, sidebar, canvas, stagePanel, modal, genPopover, registry, runtimes };
+window.__vfxStudio = { fsClient, tabs, sidebar, canvas, stagePanel, stage3d: stagePanel.stage3d, modal, genPopover, registry, runtimes };

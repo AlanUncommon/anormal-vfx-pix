@@ -107,7 +107,15 @@ Step 6 离线渲染 / 内置预览器交付（严禁自写 HTML）
 
   # 4. 一键启动内置零依赖音画预览台（http://127.0.0.1:4190/preview/viewer.html）
   node sdk/cli/vfx.mjs preview
+
+  # 5. 导出为我的世界（NetEase/基岩）可加载的翻转书粒子：垂直条带图集 + particles/*.particle.json + WAV + sound_definitions
+  #    参数：--pack <RP 根> 直接部署 / --ns 命名空间 / --frame 单帧边长 / --anchor auto|head|centroid|none / --size / --fps / --material / --split
+  node sdk/cli/vfx.mjs mc <file.vfx.json|目录> <outDir> [--pack <RP>] [--ns pixvfx] [--frame 64]
   ```
+
+> 路径约定：Skill 内的 `sdk/` 是「部署到项目后」的形态；**在本仓库里引擎实际位于 `vfx-studio/sdk/`**，从仓库根执行时把命令里的 `sdk/` 换成 `vfx-studio/sdk/`。
+>
+> 目标工程验收方式见 [vfx-studio/docs/minecraft-bridge.md](../../../vfx-studio/docs/minecraft-bridge.md)：输出格式按本机真实网易工程（BOMD）校准，`max_frame` 取帧总数、贴图为垂直条带、材质 `particles_alpha`。
 
 ---
 

@@ -1,26 +1,36 @@
 /**
- * Right-Side Game Preview Panel (Pure Pixel VFX).
- * Supports selectable preview modes:
- *   weapon           -> Pure pixel VFX over backdrop
- *   target           -> Training dummy with hit-flash & recoil
- *   ground           -> Ground-centered AoE burst with camera shake
- *   caster_to_target -> Left origin reticle + right target dummy with auto-detected impact hit
- *   body             -> Centered dummy with true front/back wraparound (status shields & orbits)
+ * Right-Side Game Preview Panel (3D MC WebGL1 + 2D Pixel VFX).
+ * Defaults to real-time 3D Minecraft Voxel Stage + 5-Pass Post-Process preview,
+ * while preserving full 2D pixel preview toggle for backward compatibility.
  */
 import { clamp } from "../sdk/core/math.js";
 import { ANCHOR_LABELS } from "../sdk/core/categories.js";
 import { STAGE_SCENES, drawStageBackdrop } from "../sdk/stage/scenes.js";
 import { drawTrainingDummy } from "../sdk/character/dummy.js";
+import { compileMc3dScene } from "../sdk/mc3d/compiler.js";
+import { Stage3D } from "./stage-3d.js";
 
 export class StagePanel {
   constructor(opts) {
     this.el = opts.el;
-    this.cb = opts.cb; // { getStore, getFileRuntime, onPlayAudio, onExportPng, onExportWav, onTogglePlay, isPlaying, isMuted, onToggleMute }
+    this.cb = opts.cb;
 
+    this.canvas3d = this.el.querySelector("#sp-3d-canvas");
     this.pixelCanvas = this.el.querySelector("#sp-pixel-canvas");
     this.pixelCtx = this.pixelCanvas.getContext("2d");
     this.waveCanvas = this.el.querySelector("#sp-wave-canvas");
     this.waveCtx = this.waveCanvas.getContext("2d");
+
+    this.viewBtn3d = this.el.querySelector("#sp-view-3d");
+    this.viewBtn2d = this.el.querySelector("#sp-view-2d");
+    this.hint3dEl = this.el.querySelector("#sp-3d-hint");
+    this.rows3d = [...this.el.querySelectorAll(".sp-3d-only")];
+    this.rows2d = [...this.el.querySelectorAll(".sp-2d-only")];
+
+    this.camSel3d = this.el.querySelector("#sp-3d-cam");
+    this.envSel3d = this.el.querySelector("#sp-3d-env");
+    this.passSel3d = this.el.querySelector("#sp-3d-pass");
+    this.postChk3d = this.el.querySelector("#sp-3d-postfx");
 
     this.metaAnchorEl = this.el.querySelector("#sp-meta-anchor");
     this.anchorSel = this.el.querySelector("#sp-anchor");
@@ -37,11 +47,58 @@ export class StagePanel {
     this._vfxScratch.height = 128;
     this._vfxScratchCtx = this._vfxScratch.getContext("2d");
 
+    this.viewMode = "3d";
+    this.mc3dScene = null;
+    this.stage3d = this.canvas3d ? new Stage3D(this.canvas3d) : null;
+
     this._initControls();
+    this._applyViewMode("3d", false);
+  }
+
+  _applyViewMode(mode, persist = true) {
+    this.viewMode = mode === "2d" ? "2d" : "3d";
+    const is3d = this.viewMode === "3d";
+    this.viewBtn3d?.classList.toggle("active", is3d);
+    this.viewBtn2d?.classList.toggle("active", !is3d);
+    this.canvas3d?.classList.toggle("hidden", !is3d);
+    this.pixelCanvas?.classList.toggle("hidden", is3d);
+    this.hint3dEl?.classList.toggle("hidden", !is3d);
+    for (const r of this.rows3d) r.classList.toggle("hidden", !is3d);
+    for (const r of this.rows2d) r.classList.toggle("hidden", is3d);
+    if (persist) {
+      const store = this.cb.getStore();
+      if (store) store.updateStage({ viewMode: this.viewMode });
+    }
   }
 
   _initControls() {
     this.sceneSel.innerHTML = STAGE_SCENES.map(s => `<option value="${s.id}">${s.name}</option>`).join("");
+
+    this.viewBtn3d?.addEventListener("click", () => this._applyViewMode("3d", true));
+    this.viewBtn2d?.addEventListener("click", () => this._applyViewMode("2d", true));
+
+    this.camSel3d?.addEventListener("change", () => {
+      const v = this.camSel3d.value;
+      this.stage3d?.setOptions({ cameraMode: v });
+      const store = this.cb.getStore();
+      if (store) store.updateStage({ cameraMode: v });
+    });
+    this.envSel3d?.addEventListener("change", () => {
+      const v = this.envSel3d.value;
+      this.stage3d?.setOptions({ mcEnv: v });
+      const store = this.cb.getStore();
+      if (store) store.updateStage({ mcEnv: v });
+    });
+    this.passSel3d?.addEventListener("change", () => {
+      const v = this.passSel3d.value;
+      this.stage3d?.setOptions({ debugPass: v });
+      const store = this.cb.getStore();
+      if (store) store.updateStage({ debugPass: v });
+    });
+    this.postChk3d?.addEventListener("change", () => {
+      this.stage3d?.setOptions({ postfxEnabled: Boolean(this.postChk3d.checked) });
+    });
+
     this.anchorSel?.addEventListener("change", () => {
       const store = this.cb.getStore();
       if (!store) return;
@@ -73,9 +130,17 @@ export class StagePanel {
       this.syncMeta();
     });
     this.waveCanvas.addEventListener("click", () => this.cb.onPlayAudio());
+    this.el.querySelector("#sp-btn-mc3d")?.addEventListener("click", () => this.cb.onExportMc3d?.());
     this.el.querySelector("#sp-btn-png").addEventListener("click", () => this.cb.onExportPng());
     this.el.querySelector("#sp-btn-wav").addEventListener("click", () => this.cb.onExportWav());
     this.el.querySelector("#sp-btn-mp4")?.addEventListener("click", () => this.cb.onExportMp4?.());
+  }
+
+  refreshMc3dScene(registry, renderRes = null) {
+    const store = this.cb.getStore();
+    if (!store || !registry) return;
+    this.mc3dScene = compileMc3dScene(store.file, registry, renderRes);
+    this.stage3d?.setScene(this.mc3dScene);
   }
 
   syncMeta() {
@@ -96,6 +161,22 @@ export class StagePanel {
     const tf = f.stage?.triggerFrame ?? 6;
     this.triggerInp.value = String(tf);
     this.triggerValEl.textContent = `第 ${tf} 帧`;
+
+    const desiredView = f.stage?.viewMode || this.viewMode || "3d";
+    this._applyViewMode(desiredView, false);
+
+    const camMode = f.stage?.cameraMode || this.camSel3d?.value || "third";
+    const mcEnv = f.stage?.mcEnv || this.envSel3d?.value || "dusk_ruins";
+    const debugPass = f.stage?.debugPass || this.passSel3d?.value || "final";
+    if (this.camSel3d) this.camSel3d.value = camMode;
+    if (this.envSel3d) this.envSel3d.value = mcEnv;
+    if (this.passSel3d) this.passSel3d.value = debugPass;
+    this.stage3d?.setOptions({
+      cameraMode: camMode,
+      mcEnv,
+      debugPass,
+      postfxEnabled: this.postChk3d ? Boolean(this.postChk3d.checked) : true
+    });
   }
 
   _paintWave(peaks, progress, active) {
@@ -198,16 +279,22 @@ export class StagePanel {
     if (!store) return;
 
     const rt = this.cb.getFileRuntime();
-    if (!rt?.render) return;
-    const { frameCount: N } = rt.render;
-    const curF = clamp(rt.frame, 0, N - 1);
+    const N = rt?.render?.frameCount || this.mc3dScene?.frameCount || 20;
+    const fps = rt?.render?.fps || this.mc3dScene?.fps || 24;
+    const curF = rt?.render
+      ? clamp(rt.frame, 0, N - 1)
+      : (this.cb.isPlaying() ? Math.floor((nowSec * fps) % N) : 0);
 
-    this.renderFrameToCanvas(this.pixelCtx, this.pixelCanvas.width, this.pixelCanvas.height, curF, nowSec);
+    if (this.viewMode === "3d" && this.stage3d) {
+      this.stage3d.render(curF, nowSec, rt?.render || null);
+    } else if (rt?.render) {
+      this.renderFrameToCanvas(this.pixelCtx, this.pixelCanvas.width, this.pixelCanvas.height, curF, nowSec);
+    }
 
-    if (rt.baked) {
-      const prog = ((curF + 0.5) / rt.render.fps) / Math.max(0.01, rt.baked.durationSec);
+    if (rt?.baked) {
+      const prog = ((curF + 0.5) / fps) / Math.max(0.01, rt.baked.durationSec);
       this._paintWave(rt.baked.wetPeaks, prog, this.cb.isPlaying());
     }
-    this.frameReadoutEl.textContent = `帧 ${String(curF + 1).padStart(2, "0")} / ${N} · ${rt.render.fps} fps`;
+    this.frameReadoutEl.textContent = `帧 ${String(curF + 1).padStart(2, "0")} / ${N} · ${fps} fps`;
   }
 }

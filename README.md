@@ -88,6 +88,35 @@ http://127.0.0.1:4180/app/
 node vfx-studio/sdk/cli/vfx.mjs validate --all
 ```
 
+### 导出到我的世界（NetEase / 基岩版）
+
+把任意 `.vfx.json` 离线转成资源包可直接加载的**翻转书粒子**（垂直条带图集 + `particles/*.particle.json` + WAV 音效 + `sound_definitions` 合并）：
+
+```bash
+# 单个特效 → 暂存目录
+node vfx-studio/sdk/cli/vfx.mjs mc vfx-studio/sdk/templates/projectile_fireball.vfx.json out/mc --ns pixvfx --frame 64
+
+# 整套模板批量导出（附带逐帧单图，供 Mesh / 旧版 effect 使用）
+node vfx-studio/sdk/cli/vfx.mjs mc vfx-studio/sdk/templates out/mc --ns pixvfx --frame 64 --split
+
+# 直接写进已存在的资源包根目录（增量合并，不覆盖其它条目）
+node vfx-studio/sdk/cli/vfx.mjs mc <file.vfx.json> <忽略> --pack "F:\path\to\RP" --ns pixvfx
+```
+
+### 导出为 MC 3D 网格 + 着色器 + 5-Pass 后处理（RP + BP）
+
+支持将任意 `.vfx.json`（含内置 3D 模板与原有 2D 像素工程）在 Studio 中以 **WebGL1 实时 3D MC 体素场景 + 深度接触光边（Contact Rim）+ 双相 Curl Flowmap + 5-Pass 深度后处理**预览（支持 `cone60` / `rupture` / `wave_crest` 等多种立体拓扑与原画保真双遍渲染），并一键导出为网易我的世界可直接集成的 **RP + BP（参数化 `poly_mesh` + ES100/ES300 GLSL + 5-Pass 后处理 + Python 2.7 ModSDK 运行时）**：
+
+```bash
+# 导出单个 3D 特效包（含 RP + BP + 自动 ES100/材质/Python 静态校验）
+node vfx-studio/sdk/cli/vfx.mjs mc3d vfx-studio/sdk/templates/mc3d_molten_slash.vfx.json out/mc3d --ns pixvfx
+
+# 批量导出全部模板为 3D RP + BP
+node vfx-studio/sdk/cli/vfx.mjs mc3d vfx-studio/sdk/templates out/mc3d --ns pixvfx
+```
+
+命令会打印每个特效的 `identifier` 与 `/particle` 命令，进游戏即可直接验证。完整参数（`--anchor` 弹头对齐、`--size`、`--fps`、`--material`、`--max-frame`）与 3D 着色器/后处理架构详见 [vfx-studio/docs/minecraft-bridge.md](vfx-studio/docs/minecraft-bridge.md)。
+
 ---
 
 ## 目录结构
@@ -103,8 +132,8 @@ node vfx-studio/sdk/cli/vfx.mjs validate --all
 │   │   ├── assets/                 # 内置色板、元素粒子、动态修饰、条带笔触与爆发主体
 │   │   ├── audio/                  # 遥测驱动三层程序化 DSP 音频合成引擎
 │   │   ├── templates/              # 14 套内置战斗特效工程模板
-│   │   └── cli/                    # CLI 批量校验与渲染工具
-│   └── docs/                       # 像素特效设计原则文档
+│   │   └── cli/                    # CLI 批量校验、渲染与 MC 资源包导出工具
+│   └── docs/                       # 像素特效设计原则 + Minecraft 桥接文档
 ├── .agents/skills/                 # AI 锻造配套子 Skill（body/texture/trait/element/audio-design）
 └── docs/assets/                    # README 展示用动图与界面截图
 ```
