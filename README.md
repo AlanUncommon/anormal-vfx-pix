@@ -131,3 +131,14 @@ node vfx-studio/sdk/cli/vfx.mjs validate --all
 ## License
 
 MIT
+
+---
+
+## 交流群
+
+欢迎加入 **AnormalVFX 微信交流群**，交流像素特效创作、多曲线编排玩法、AI 通道配置与功能反馈：
+
+<div align="center">
+  <img src="docs/assets/wechat_group_qr.jpg" alt="AnormalVFX 微信交流群二维码" width="260" />
+  <p>微信扫码加入「AnormalVFX交流群1」（如二维码过期，可在 Issues 中留言提醒更新）</p>
+</div>
