@@ -2,7 +2,9 @@
  * .vfx.json file format helpers: create, validate, and legacy migration.
  * Pure Pixel VFX node-graph contract shared by Studio App, server.mjs, and CLI.
  */
-import { ELEMENT_IDS, PIXEL_NODE_TYPES } from "./categories.js";
+import { ELEMENT_IDS, PIPELINE_MODES, PIXEL_NODE_TYPES } from "./categories.js";
+import mcShaders from "../assets/mc-shaders/index.js";
+import mcPostFx from "../assets/mc-postfx/index.js";
 
 export const VFX_FILE_FORMAT = "vfx-file/1";
 
@@ -133,6 +135,34 @@ export function makeDefaultEmitterNode(id = "n_emit_1", x = 340, y = 120, name =
   };
 }
 
+export function makeDefaultMcShaderNode(id = "n_shader_1", assetId = "mc_energy_mesh", x = 140, y = 340) {
+  const def = mcShaders.find(s => s.id === assetId) || mcShaders[0];
+  const params = {};
+  if (def?.params) for (const [k, s] of Object.entries(def.params)) params[k] = s.value;
+  return {
+    id,
+    type: "mc_shader",
+    x,
+    y,
+    bypass: false,
+    data: { assetId: def.id, params }
+  };
+}
+
+export function makeDefaultMcPostFxNode(id = "n_post_1", assetId = "mc_bloom", x = 640, y = 120) {
+  const def = mcPostFx.find(p => p.id === assetId) || mcPostFx[0];
+  const params = {};
+  if (def?.params) for (const [k, s] of Object.entries(def.params)) params[k] = s.value;
+  return {
+    id,
+    type: "mc_postfx",
+    x,
+    y,
+    bypass: false,
+    data: { assetId: def.id, params }
+  };
+}
+
 export function createVfxFile(presetOrOpts = "curve", maybeOpts = {}) {
   const opts = typeof presetOrOpts === "object" && presetOrOpts !== null ? presetOrOpts : maybeOpts;
   const preset = typeof presetOrOpts === "string" ? presetOrOpts : (opts.preset || "curve");
@@ -141,11 +171,64 @@ export function createVfxFile(presetOrOpts = "curve", maybeOpts = {}) {
   let defaultGraph;
   let defaultAnchor = "weapon";
   let defaultPlayback = "oneshot";
+  let defaultPipeline = opts.pipeline || "pixel";
 
   if (opts.graph) {
     defaultGraph = structuredClone(opts.graph);
   } else if (preset === "blank") {
     defaultGraph = { nodes: [], wires: [] };
+  } else if (preset === "mc3d_slash") {
+    defaultPipeline = "mc3d";
+    defaultAnchor = "weapon";
+    defaultGraph = {
+      nodes: [
+        { id: "n_tex_1", type: "texture", x: 70, y: 60, data: { assetId: "flame_ribbon" } },
+        { id: "n_pal_1", type: "palette", x: 70, y: 200, data: { assetId: "elem_fire" } },
+        makeDefaultMcShaderNode("n_sh_1", "mc_energy_mesh", 70, 340),
+        makeDefaultRibbonNode("n_rib_1", 370, 130, "3D 熔火裂空斩"),
+        makeDefaultMcPostFxNode("n_pp_1", "mc_bloom", 690, 60),
+        makeDefaultMcPostFxNode("n_pp_2", "mc_depth_light", 690, 250)
+      ],
+      wires: [
+        { id: "w_1", from: "n_tex_1", to: "n_rib_1", port: "texture" },
+        { id: "w_2", from: "n_pal_1", to: "n_rib_1", port: "palette" },
+        { id: "w_3", from: "n_sh_1", to: "n_rib_1", port: "shader" }
+      ]
+    };
+  } else if (preset === "mc3d_ink") {
+    defaultPipeline = "mc3d";
+    defaultAnchor = "weapon";
+    defaultGraph = {
+      nodes: [
+        { id: "n_tex_1", type: "texture", x: 70, y: 60, data: { assetId: "ink_brush" } },
+        { id: "n_pal_1", type: "palette", x: 70, y: 200, data: { assetId: "ink" } },
+        makeDefaultMcShaderNode("n_sh_1", "mc_ink_gold", 70, 340),
+        makeDefaultRibbonNode("n_rib_1", 370, 130, "3D 墨刃流金"),
+        makeDefaultMcPostFxNode("n_pp_1", "mc_bloom", 690, 80)
+      ],
+      wires: [
+        { id: "w_1", from: "n_tex_1", to: "n_rib_1", port: "texture" },
+        { id: "w_2", from: "n_pal_1", to: "n_rib_1", port: "palette" },
+        { id: "w_3", from: "n_sh_1", to: "n_rib_1", port: "shader" }
+      ]
+    };
+  } else if (preset === "mc3d_beam") {
+    defaultPipeline = "mc3d";
+    defaultAnchor = "caster_to_target";
+    defaultPlayback = "travel";
+    defaultGraph = {
+      nodes: [
+        { id: "n_pal_1", type: "palette", x: 70, y: 120, data: { assetId: "elem_holy" } },
+        makeDefaultMcShaderNode("n_sh_1", "mc_energy_mesh", 70, 270),
+        makeDefaultBeamNode("n_beam_1", 370, 110, "3D 圣辉裁决光束"),
+        makeDefaultMcPostFxNode("n_pp_1", "mc_bloom", 690, 60),
+        makeDefaultMcPostFxNode("n_pp_2", "mc_depth_light", 690, 250)
+      ],
+      wires: [
+        { id: "w_1", from: "n_pal_1", to: "n_beam_1", port: "palette" },
+        { id: "w_2", from: "n_sh_1", to: "n_beam_1", port: "shader" }
+      ]
+    };
   } else if (preset === "projectile") {
     defaultAnchor = "caster_to_target";
     defaultPlayback = "travel";
@@ -218,7 +301,7 @@ export function createVfxFile(presetOrOpts = "curve", maybeOpts = {}) {
     category: typeof opts.category === "string" ? opts.category : "",
     subtype: opts.subtype || "",
     elements: Array.isArray(opts.elements) ? [...opts.elements] : ["physical"],
-    pipeline: "pixel",
+    pipeline: defaultPipeline,
     playback: {
       mode: opts.playback?.mode || defaultPlayback,
       frames: opts.playback?.frames ?? 20,
@@ -257,8 +340,8 @@ export function validateVfxFile(obj, registry = null) {
   if (typeof obj.name !== "string" || !obj.name.trim()) {
     errors.push("name 必须为非空字符串");
   }
-  if (obj.pipeline && obj.pipeline !== "pixel") {
-    errors.push(`仅支持 pixel 管线，当前为 "${obj.pipeline}"`);
+  if (obj.pipeline && !PIPELINE_MODES.includes(obj.pipeline)) {
+    errors.push(`仅支持 ${PIPELINE_MODES.join(" / ")} 管线，当前为 "${obj.pipeline}"`);
   }
   if (!Array.isArray(obj.elements)) {
     errors.push("elements 必须为数组");
@@ -291,7 +374,7 @@ export function validateVfxFile(obj, registry = null) {
       if (!PIXEL_NODE_TYPES.has(n.type)) {
         errors.push(`节点 "${n.id}" 类型 "${n.type}" 不受支持`);
       }
-      if (registry && ["texture", "body", "trait", "element", "palette"].includes(n.type)) {
+      if (registry && ["texture", "body", "trait", "element", "palette", "mc_shader", "mc_postfx"].includes(n.type)) {
         if (!n.data?.custom && n.data?.assetId && !registry.get(n.type, n.data.assetId)) {
           errors.push(`节点 "${n.id}" 引用了不存在的 ${n.type} 资产: "${n.data.assetId}"`);
         }

@@ -103,6 +103,23 @@ http://127.0.0.1:4180/app/
 node vfx-studio/sdk/cli/vfx.mjs validate --all
 ```
 
+### 导出到我的世界（NetEase / 基岩版）
+
+支持将任意 `.vfx.json` 离线导出为资源包可直接加载的 **2D 翻转书粒子**（垂直条带图集 + `particles/*.particle.json` + WAV 音效 + `sound_definitions` 增量合并），以及 **3D 参数化网格 + ES100/ES300 GLSL + 5-Pass 深度后处理（RP + BP）**：
+
+```bash
+# 1. 导出单个 2D 翻转书粒子 → 暂存目录
+node vfx-studio/sdk/cli/vfx.mjs mc vfx-studio/sdk/templates/projectile_fireball.vfx.json out/mc --ns pixvfx --frame 64
+
+# 2. 批量导出模板（附带逐帧单图 --split，供 Mesh / UI 使用）
+node vfx-studio/sdk/cli/vfx.mjs mc vfx-studio/sdk/templates out/mc --ns pixvfx --frame 64 --split
+
+# 3. 导出单个 3D 特效包（含 RP + BP + 自动 ES100/材质/Python 静态校验）
+node vfx-studio/sdk/cli/vfx.mjs mc3d vfx-studio/sdk/templates/mc3d_molten_slash.vfx.json out/mc3d --ns pixvfx
+```
+
+完整参数（`--pack`、`--anchor`、`--size`、`--fps`、`--material`、`--max-frame`）与 3D 着色器/后处理架构详见 [vfx-studio/docs/minecraft-bridge.md](vfx-studio/docs/minecraft-bridge.md)。
+
 更多版本迭代与 Bug 修复记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
@@ -120,8 +137,8 @@ node vfx-studio/sdk/cli/vfx.mjs validate --all
 │   │   ├── assets/                 # 内置色板、元素粒子、动态修饰、条带笔触与爆发主体
 │   │   ├── audio/                  # 遥测驱动三层程序化 DSP 音频合成引擎
 │   │   ├── templates/              # 14 套内置战斗特效工程模板
-│   │   └── cli/                    # CLI 批量校验与渲染工具
-│   └── docs/                       # 像素特效设计原则文档
+│   │   └── cli/                    # CLI 批量校验、渲染与 MC 资源包导出工具
+│   └── docs/                       # 像素特效设计原则 + Minecraft 桥接文档
 ├── .agents/skills/                 # AI 锻造配套子 Skill（body/texture/trait/element/audio-design）
 └── docs/assets/                    # README 展示用动图与界面截图
 ```
