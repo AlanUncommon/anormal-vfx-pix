@@ -4,6 +4,13 @@
 
 ---
 
+## 2026-12-05
+
+### 20:20 — 合入 PR #2（Codex 自定义 Provider HTTP/SSE 兼容）并完成校验与重试边界加固
+- **新增（PR #2 by [@ZYM-GAME](https://github.com/ZYM-GAME)）**：在「AI 配置 → 本机 CLI → Codex」中新增可选的 **Codex HTTP/SSE 自定义 provider**（`codexHttpProvider`）；当自定义 WebSocket provider 断流重连超时时，工作室仅在单次 `codex exec` 调用中注入 `-c model_providers.<id>.supports_websockets=false` 改走 HTTP/SSE，不改动用户本机 `~/.codex/config.toml`。同步在 Codex 超时检测到 `stream disconnected` / `sampling_error=request timed out` 时展示明确中文排查指引，并修正 `testAiConnection()` 中 Codex 回显模型为 `"default"`。
+- **加固**：`vfx-studio/ai/generator.mjs` 为 `parseCodexHttpProvider()` 的非法 ID 校验错误补充 `status = 400` 与 `nonRetryable = true`；在 `saveAiConfig()` 中确保切换保存 `claude` / `OpenAI` / `Anthropic` 等非 Codex 通道时不被隐藏输入框的残留非法值拦截；对未配置 `codexHttpProvider` 且命中 Codex 流断连超时的请求标记 `nonRetryable = true`，避免外层重复 3 轮 150s 等待。
+- **文档**：更新 `README.md` 最新更新说明、Codex 提示块与贡献者表（新增 **[@ZYM-GAME](https://github.com/ZYM-GAME)**）。
+
 ## 2026-12-04
 
 ### 23:34 — 打破 AI 生成黑盒：可展开实时详情抽屉、手动切入出代码、思考草稿接续与 Claude 配置直连

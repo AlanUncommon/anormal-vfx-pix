@@ -82,10 +82,13 @@ export function detectLocalClis() {
   return found;
 }
 
-function parseCodexHttpProvider(value) {
+export function parseCodexHttpProvider(value) {
   const id = String(value ?? "").trim();
   if (id && !/^[a-z0-9_-]+$/i.test(id)) {
-    throw new Error("Codex provider ID 只能包含英文字母、数字、下划线和连字符");
+    const err = new Error("Codex provider ID 只能包含英文字母、数字、下划线和连字符");
+    err.status = 400;
+    err.nonRetryable = true;
+    throw err;
   }
   return id;
 }
@@ -117,8 +120,21 @@ export function readAiConfig() {
 export function saveAiConfig(patch) {
   fs.mkdirSync(PROJECTS_DIR, { recursive: true });
   const prev = readAiConfig();
+  const nextProvider = ["cli", "openai", "anthropic"].includes(patch.provider) ? patch.provider : prev.provider;
+  const nextCliTool = patch.cliTool || prev.cliTool;
+  let codexHttpProvider = prev.codexHttpProvider;
+  if (nextProvider === "cli" && nextCliTool === "codex") {
+    codexHttpProvider = parseCodexHttpProvider(patch.codexHttpProvider ?? prev.codexHttpProvider);
+  } else if (patch.codexHttpProvider !== undefined) {
+    try {
+      codexHttpProvider = parseCodexHttpProvider(patch.codexHttpProvider);
+    } catch {
+      // Do not block saving Claude / OpenAI / Anthropic configs because of a stale hidden Codex field
+      codexHttpProvider = prev.codexHttpProvider;
+    }
+  }
   const next = {
-    provider: ["cli", "openai", "anthropic"].includes(patch.provider) ? patch.provider : prev.provider,
+    provider: nextProvider,
     baseUrl: String(patch.baseUrl ?? prev.baseUrl).trim(),
     apiKey: patch.apiKey !== undefined ? String(patch.apiKey).trim() : prev.apiKey,
     model: String(patch.model ?? prev.model).trim(),
@@ -126,9 +142,9 @@ export function saveAiConfig(patch) {
     anthropicApiKey: patch.anthropicApiKey !== undefined ? String(patch.anthropicApiKey).trim() : prev.anthropicApiKey,
     anthropicModel: String(patch.anthropicModel ?? prev.anthropicModel).trim(),
     anthropicVersion: String(patch.anthropicVersion ?? prev.anthropicVersion).trim() || "2023-06-01",
-    cliTool: patch.cliTool || prev.cliTool,
+    cliTool: nextCliTool,
     cliModel: patch.cliModel || prev.cliModel || "sonnet",
-    codexHttpProvider: parseCodexHttpProvider(patch.codexHttpProvider ?? prev.codexHttpProvider)
+    codexHttpProvider
   };
   const tmp = `${CONFIG_PATH}.tmp.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2), "utf8");
@@ -2216,7 +2232,9 @@ function spawnSingleCliTurn(
       const hint = codexHttpProvider
         ? "Codex 响应流已断开或正在重连。请检查当前 provider 的 HTTP/SSE 连接。"
         : "Codex 响应流已断开或正在重连。若使用自定义 provider，可在 AI 配置中填写其 ID，改用 HTTP/SSE 后重试。";
-      reject(new Error(codexStreamFailed ? `${message}。 ${hint}` : message));
+      const timeoutErr = new Error(codexStreamFailed ? `${message}。${hint}` : message);
+      if (codexStreamFailed && !codexHttpProvider) timeoutErr.nonRetryable = true;
+      reject(timeoutErr);
     }, timeoutMs);
 
     const parseStreamJsonLine = line => {
