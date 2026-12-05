@@ -82,6 +82,14 @@ export function detectLocalClis() {
   return found;
 }
 
+function parseCodexHttpProvider(value) {
+  const id = String(value ?? "").trim();
+  if (id && !/^[a-z0-9_-]+$/i.test(id)) {
+    throw new Error("Codex provider ID 只能包含英文字母、数字、下划线和连字符");
+  }
+  return id;
+}
+
 export function readAiConfig() {
   const clis = detectLocalClis();
   let saved = {};
@@ -101,6 +109,7 @@ export function readAiConfig() {
     anthropicVersion: saved.anthropicVersion || "2023-06-01",
     cliTool: saved.cliTool || (clis[0]?.id || "claude"),
     cliModel: saved.cliModel || "sonnet",
+    codexHttpProvider: saved.codexHttpProvider || "",
     detectedClis: clis
   };
 }
@@ -118,7 +127,8 @@ export function saveAiConfig(patch) {
     anthropicModel: String(patch.anthropicModel ?? prev.anthropicModel).trim(),
     anthropicVersion: String(patch.anthropicVersion ?? prev.anthropicVersion).trim() || "2023-06-01",
     cliTool: patch.cliTool || prev.cliTool,
-    cliModel: patch.cliModel || prev.cliModel || "sonnet"
+    cliModel: patch.cliModel || prev.cliModel || "sonnet",
+    codexHttpProvider: parseCodexHttpProvider(patch.codexHttpProvider ?? prev.codexHttpProvider)
   };
   const tmp = `${CONFIG_PATH}.tmp.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2), "utf8");
@@ -2057,6 +2067,7 @@ function spawnSingleCliTurn(
     const needsWinShell = IS_WIN && !/\.(exe|com)$/i.test(resolvedBin);
     const spawnCmd = needsWinShell ? cli : resolvedBin;
     const useStdin = cli === "claude" || cli === "codex" || (cli === "gemini" && IS_WIN);
+    const codexHttpProvider = cli === "codex" ? parseCodexHttpProvider(cfg.codexHttpProvider) : "";
     const safeModel = cfg.cliModel && cfg.cliModel !== "default" ? String(cfg.cliModel).trim() : "";
     const effort = (forceLowEffort || mode === "fast") ? "low" : "high";
     const args = cli === "claude"
@@ -2073,7 +2084,13 @@ function spawnSingleCliTurn(
           ...(safeModel ? ["--model", safeModel] : [])
         ]
       : (cli === "codex"
-          ? ["exec", "-"]
+          ? [
+              "exec",
+              ...(codexHttpProvider
+                ? ["-c", `model_providers.${codexHttpProvider}.supports_websockets=false`]
+                : []),
+              "-"
+            ]
           : (useStdin ? ["-p", needsWinShell ? '""' : ""] : ["-p", combined]));
 
     const child = spawn(spawnCmd, args, {
@@ -2194,7 +2211,12 @@ function spawnSingleCliTurn(
       settled = true;
       cleanup();
       killChild();
-      reject(new Error(`本机 ${cli} CLI 调用超时 (${Math.round(timeoutMs / 1000)}s)`));
+      const message = `本机 ${cli} CLI 调用超时 (${Math.round(timeoutMs / 1000)}s)`;
+      const codexStreamFailed = cli === "codex" && /stream disconnected|sampling_error=request timed out/i.test(stderr);
+      const hint = codexHttpProvider
+        ? "Codex 响应流已断开或正在重连。请检查当前 provider 的 HTTP/SSE 连接。"
+        : "Codex 响应流已断开或正在重连。若使用自定义 provider，可在 AI 配置中填写其 ID，改用 HTTP/SSE 后重试。";
+      reject(new Error(codexStreamFailed ? `${message}。 ${hint}` : message));
     }, timeoutMs);
 
     const parseStreamJsonLine = line => {
@@ -2566,7 +2588,7 @@ export async function testAiConnection(draftPatch = {}) {
       provider: "cli",
       cliTool,
       cliPath,
-      model: cfg.cliModel || "sonnet",
+      model: cliTool === "codex" ? "default" : (cfg.cliModel || "sonnet"),
       endpoint: cliPath,
       latencyMs: Date.now() - t0,
       reply: String(out || "").trim().slice(0, 80) || "OK"
