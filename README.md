@@ -122,6 +122,8 @@ npm start
 http://127.0.0.1:4180/app/
 ```
 
+使用自定义 Codex provider 时，如果「测试连通性」提示响应流断开或重连，可以在「AI 配置 → 本机 CLI → Codex」的 **Codex HTTP/SSE 自定义 provider** 中填写 Codex 配置里当前 `model_provider` 的 ID，例如 `custom`。测试成功后保存，生成请求也会通过 HTTP/SSE 连接该 provider。该设置仅作用于工作室发起的 Codex 调用。
+
 ### 快速上手流程
 
 1. **体验内置模板**：在左侧「工程文件」中打开任意 `.vfx.json`，右侧舞台即刻播放像素动画与同步音效。
