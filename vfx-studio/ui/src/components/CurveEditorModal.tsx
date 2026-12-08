@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Spline, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { useStudioStore } from "@ui/store/studio-store";
 
 type Pt = [number, number];
@@ -7,6 +8,7 @@ type Pt = [number, number];
 const STAGE = 128;
 
 export const CurveEditorModal: React.FC = () => {
+  const { t } = useTranslation();
   const curveModalNodeId = useStudioStore(s => s.curveModalNodeId);
   const setCurveModalNodeId = useStudioStore(s => s.setCurveModalNodeId);
   const tabs = useStudioStore(s => s.tabs);
@@ -109,7 +111,7 @@ export const CurveEditorModal: React.FC = () => {
       },
       { pushUndo: true, rebake: "full" }
     );
-    showToast("已更新贝塞尔运动曲线并重烘");
+    showToast(t("curve.toastApplied"));
     setCurveModalNodeId(null);
   };
 
@@ -122,7 +124,7 @@ export const CurveEditorModal: React.FC = () => {
         <div className="v2-modal-head">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Spline size={15} color="var(--accent-lime)" />
-            <span style={{ fontWeight: 600 }}>贝塞尔轨迹 / 斩击曲线编辑器</span>
+            <span style={{ fontWeight: 600 }}>{t("curve.title")}</span>
             <span className="mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
               {node.data?.name || node.type}
             </span>
@@ -200,7 +202,7 @@ export const CurveEditorModal: React.FC = () => {
           {isRibbon && (
             <div className="v2-grid-2">
               <div className="v2-field">
-                <label>起始帧</label>
+                <label>{t("curve.frameStart")}</label>
                 <input
                   type="number"
                   className="v2-input mono"
@@ -209,7 +211,7 @@ export const CurveEditorModal: React.FC = () => {
                 />
               </div>
               <div className="v2-field">
-                <label>结束帧</label>
+                <label>{t("curve.frameEnd")}</label>
                 <input
                   type="number"
                   className="v2-input mono"
@@ -221,13 +223,13 @@ export const CurveEditorModal: React.FC = () => {
           )}
 
           <div style={{ fontSize: 11, color: "var(--text-3)" }}>
-            拖拽绿色主轨控制点调整斩击外缘或发射器路径；蓝色虚线为条带内收边缘。
+            {t("curve.hint")}
           </div>
         </div>
 
         <div className="v2-modal-foot">
-          <button className="v2-btn" onClick={() => setCurveModalNodeId(null)}>取消</button>
-          <button className="v2-btn lime" onClick={applyChanges}>应用曲线并重烘</button>
+          <button className="v2-btn" onClick={() => setCurveModalNodeId(null)}>{t("common.cancel")}</button>
+          <button className="v2-btn lime" onClick={applyChanges}>{t("curve.apply")}</button>
         </div>
       </div>
     </div>

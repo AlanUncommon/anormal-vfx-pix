@@ -16,6 +16,7 @@ import {
   Volume2,
   X
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { clamp, lerp } from "@sdk/core/math.js";
 import { ArcCurve } from "@sdk/core/bezier.js";
 import {
@@ -75,13 +76,7 @@ type TimelineDragState = {
   origEnd: number;
 };
 
-const FITTED_LABELS: Record<string, string> = {
-  line: "自动拉直",
-  bezier: "贝塞尔曲线",
-  smooth: "平滑样条",
-  ellipse: "椭圆范围",
-  raw: "原始笔迹"
-};
+const FITTED_KEYS = ["line", "bezier", "smooth", "ellipse", "raw"] as const;
 
 function renumberCurves(list: SketchCurve[]): SketchCurve[] {
   return list.map((c, idx) => ({
@@ -127,6 +122,7 @@ function buildArrowHeadPath(x: number, y: number, tx: number, ty: number): strin
 }
 
 export const SketchShapeModal: React.FC = () => {
+  const { t } = useTranslation();
   const sketchOpts = useStudioStore(s => s.sketchModalOpts);
   const setSketchOpts = useStudioStore(s => s.setSketchModalOpts);
   const tabs = useStudioStore(s => s.tabs);
@@ -140,7 +136,7 @@ export const SketchShapeModal: React.FC = () => {
   const [workMode, setWorkMode] = useState<"ai" | "brush">("ai");
   const [tool, setTool] = useState<ToolMode>("freehand");
   const [smoothLevel, setSmoothLevel] = useState<SmoothLevel>("standard");
-  const [name, setName] = useState("自定义多曲线造型");
+  const [name, setName] = useState(() => t("sketch.defaultName"));
   const [globalPrompt, setGlobalPrompt] = useState("");
   const [aiMode, setAiMode] = useState<"fast" | "deep">("fast");
   const [customAudio, setCustomAudio] = useState(true);
@@ -171,7 +167,7 @@ export const SketchShapeModal: React.FC = () => {
       setPlaying(false);
       return;
     }
-    const activeTab = tabs.find(t => t.path === activePath);
+    const activeTab = tabs.find(tab => tab.path === activePath);
     const boundNode = sketchOpts.boundNodeId && activeTab
       ? findNodeOrChild(activeTab.file.graph.nodes, sketchOpts.boundNodeId)?.node || null
       : null;
@@ -196,7 +192,7 @@ export const SketchShapeModal: React.FC = () => {
     setWorkMode(sketchOpts.workMode || (boundNode?.type === "custom_shape" ? "brush" : "ai"));
     setTool("freehand");
     setSmoothLevel("standard");
-    setName(src.name || "自定义多曲线造型");
+    setName(src.name || t("sketch.defaultName"));
     setGlobalPrompt(src.globalPrompt || "");
     setFrameCount(src.frameCount || 24);
     setCurves(initCurves);
@@ -568,7 +564,7 @@ export const SketchShapeModal: React.FC = () => {
 
   const buildSketchContext = () => {
     const fps = 24;
-    const cleanName = name.trim() || "多曲线轨迹特效";
+    const cleanName = name.trim() || t("sketch.defaultEffectName");
     return {
       name: cleanName,
       fps,
@@ -581,13 +577,13 @@ export const SketchShapeModal: React.FC = () => {
 
   const generateFromSketchAi = async () => {
     if (!curves.length) {
-      showToast("请先在左侧画板绘制至少一条曲线或范围");
+      showToast(t("sketch.toastNeedCurves"));
       return;
     }
     const ac = new AbortController();
     abortRef.current = ac;
     setBusy(true);
-    setStageText(`[${aiMode === "deep" ? "深度思考" : "快速"}] 正在打包 ${curves.length} 条曲线及独立标注并调用 AI 生成...`);
+    setStageText(t("sketch.stagePacking", { mode: aiMode === "deep" ? t("composer.modeDeep") : t("composer.fastBtn"), count: curves.length }));
     try {
       const sketchContext = buildSketchContext();
       const annotatedSummary = curves
@@ -611,20 +607,22 @@ export const SketchShapeModal: React.FC = () => {
         ac.signal
       );
       if (!res?.ok) {
-        setStageText(res?.error || "生成失败");
-        showToast(res?.error || "画板 AI 生成失败");
+        console.warn("[sketch] ai generation failed", res?.error);
+        setStageText(t("sketch.generateFailed"));
+        showToast(t("sketch.toastAiFailed"));
         return;
       }
       await reloadGeneratedManifest({ rebake: false });
       window.dispatchEvent(new CustomEvent("vfx-spawn-composite-result", { detail: { result: res } }));
-      showToast(`已沿 ${curves.length} 条曲线 AI 生成复合主体`);
+      showToast(t("sketch.toastGenerated", { count: curves.length }));
       setSketchOpts(null);
     } catch (err: any) {
       if (err?.name === "AbortError") {
-        setStageText("已取消画板 AI 生成");
+        setStageText(t("sketch.stageCancelled"));
       } else {
-        setStageText(`失败：${err.message}`);
-        showToast(`生成失败：${err.message}`);
+        console.error("[sketch] generation error", err);
+        setStageText(t("sketch.stageFailed"));
+        showToast(t("sketch.stageFailed"));
       }
     } finally {
       setBusy(false);
@@ -634,12 +632,12 @@ export const SketchShapeModal: React.FC = () => {
 
   const saveAsCustomShape = async () => {
     if (!curves.length) {
-      showToast("请先绘制至少一条轨迹或范围");
+      showToast(t("sketch.toastNeedOneCurve"));
       return;
     }
     setBusy(true);
     try {
-      const cleanName = name.trim() || "自定义造型";
+      const cleanName = name.trim() || t("sketch.customShapeFallback");
       const bridge = getHostBridge();
       const payload = {
         name: cleanName,
@@ -666,14 +664,15 @@ export const SketchShapeModal: React.FC = () => {
             };
           }
         });
-        showToast(`已更新多曲线形态「${cleanName}」`);
+        showToast(t("sketch.toastUpdated", { name: cleanName }));
       } else {
         spawnNode("custom_shape", saved.shape?.id || null);
-        showToast(`已保存多曲线造型「${cleanName}」并加入画布`);
+        showToast(t("sketch.toastSavedAndInserted", { name: cleanName }));
       }
       setSketchOpts(null);
     } catch (err: any) {
-      showToast(`保存失败: ${err.message}`);
+      console.error("[sketch] save failed", err);
+      showToast(t("sketch.toastSaveFailed"));
     } finally {
       setBusy(false);
     }
@@ -687,7 +686,7 @@ export const SketchShapeModal: React.FC = () => {
         <div className="v2-modal-head">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Brush size={15} color="var(--accent-lime)" />
-            <span style={{ fontWeight: 600 }}>多曲线造型画板</span>
+            <span style={{ fontWeight: 600 }}>{t("sketch.title")}</span>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <div className="v2-create-seg">
@@ -698,7 +697,7 @@ export const SketchShapeModal: React.FC = () => {
                 onClick={() => setWorkMode("ai")}
               >
                 <Sparkles size={11} />
-                <span>AI 沿曲线生成</span>
+                <span>{t("sketch.modeAi")}</span>
               </button>
               <button
                 type="button"
@@ -706,10 +705,10 @@ export const SketchShapeModal: React.FC = () => {
                 disabled={busy}
                 onClick={() => setWorkMode("brush")}
               >
-                <span>预设笔触</span>
+                <span>{t("sketch.modeBrush")}</span>
               </button>
             </div>
-            <button className="v2-btn icon sm" disabled={busy} onClick={() => setSketchOpts(null)} title="关闭">
+            <button className="v2-btn icon sm" disabled={busy} onClick={() => setSketchOpts(null)} title={t("common.close")}>
               <X size={14} />
             </button>
           </div>
@@ -722,21 +721,21 @@ export const SketchShapeModal: React.FC = () => {
               <div className="v2-create-seg">
                 {(
                   [
-                    { id: "freehand", label: "手绘", icon: <Pencil size={11} /> },
-                    { id: "pen", label: "贝塞尔", icon: <Spline size={11} /> },
-                    { id: "ellipse", label: "椭圆", icon: <Circle size={11} /> },
-                    { id: "select", label: "选择", icon: <MousePointer2 size={11} /> }
+                    { id: "freehand", label: t("sketch.toolFreehand"), icon: <Pencil size={11} /> },
+                    { id: "pen", label: t("sketch.toolBezier"), icon: <Spline size={11} /> },
+                    { id: "ellipse", label: t("sketch.toolEllipse"), icon: <Circle size={11} /> },
+                    { id: "select", label: t("sketch.toolSelect"), icon: <MousePointer2 size={11} /> }
                   ] as const
-                ).map(t => (
+                ).map(toolItem => (
                   <button
-                    key={t.id}
+                    key={toolItem.id}
                     type="button"
-                    className={`v2-create-seg-btn ${tool === t.id ? "active" : ""}`}
+                    className={`v2-create-seg-btn ${tool === toolItem.id ? "active" : ""}`}
                     disabled={busy}
-                    onClick={() => setTool(t.id)}
+                    onClick={() => setTool(toolItem.id)}
                   >
-                    {t.icon}
-                    <span>{t.label}</span>
+                    {toolItem.icon}
+                    <span>{toolItem.label}</span>
                   </button>
                 ))}
               </div>
@@ -745,20 +744,20 @@ export const SketchShapeModal: React.FC = () => {
                 className="v2-select v2-sketch-smooth-sel"
                 value={smoothLevel}
                 disabled={busy}
-                title="手绘自动平滑强度"
+                title={t("sketch.smoothHint")}
                 onChange={e => setSmoothLevel(e.target.value as SmoothLevel)}
               >
-                <option value="standard">标准平滑</option>
-                <option value="strong">强力平滑</option>
-                <option value="light">轻度平滑</option>
-                <option value="off">关闭平滑</option>
+                <option value="standard">{t("sketch.smooth.standard")}</option>
+                <option value="strong">{t("sketch.smooth.strong")}</option>
+                <option value="light">{t("sketch.smooth.light")}</option>
+                <option value="off">{t("sketch.smooth.off")}</option>
               </select>
 
               <div style={{ display: "flex", gap: 4, marginLeft: "auto" }}>
-                <button className="v2-btn icon sm" onClick={handleUndo} disabled={busy || !undoStack.length} title="撤销 (Cmd/Ctrl+Z)">
+                <button className="v2-btn icon sm" onClick={handleUndo} disabled={busy || !undoStack.length} title={t("sketch.undoHint")}>
                   <Undo2 size={12} />
                 </button>
-                <button className="v2-btn icon sm" onClick={handleRedo} disabled={busy || !redoStack.length} title="重做 (Cmd/Ctrl+Shift+Z)">
+                <button className="v2-btn icon sm" onClick={handleRedo} disabled={busy || !redoStack.length} title={t("sketch.redoHint")}>
                   <Redo2 size={12} />
                 </button>
                 <button
@@ -770,7 +769,7 @@ export const SketchShapeModal: React.FC = () => {
                     setSelectedId(null);
                   }}
                   disabled={busy || !curves.length}
-                  title="清空画板"
+                  title={t("sketch.clearHint")}
                 >
                   <Trash2 size={12} />
                 </button>
@@ -1088,10 +1087,10 @@ export const SketchShapeModal: React.FC = () => {
                   disabled={!curves.length}
                 >
                   {playing ? <Pause size={11} /> : <Play size={11} />}
-                  <span>{playing ? "暂停" : "预览"}</span>
+                  <span>{playing ? t("common.pause") : t("sketch.previewBtn")}</span>
                 </button>
                 <span className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>
-                  帧 {String(curFrame + 1).padStart(2, "0")} / {String(frameCount).padStart(2, "0")}
+                  {t("sketch.frameCounter", { current: String(curFrame + 1).padStart(2, "0"), total: String(frameCount).padStart(2, "0") })}
                 </span>
                 <select
                   className="v2-select"
@@ -1103,15 +1102,15 @@ export const SketchShapeModal: React.FC = () => {
                     setCurFrame(f => Math.min(f, nf - 1));
                   }}
                 >
-                  <option value={16}>16 帧</option>
-                  <option value={24}>24 帧</option>
-                  <option value={32}>32 帧</option>
+                  <option value={16}>{t("sketch.framesOption", { count: 16 })}</option>
+                  <option value={24}>{t("sketch.framesOption", { count: 24 })}</option>
+                  <option value={32}>{t("sketch.framesOption", { count: 32 })}</option>
                 </select>
               </div>
 
               <div className="v2-sketch-tracks">
                 {!curves.length ? (
-                  <div className="v2-sketch-tl-empty">绘制曲线后可在此拖动编排每条曲线的起止帧</div>
+                  <div className="v2-sketch-tl-empty">{t("sketch.timelineEmpty")}</div>
                 ) : (
                   curves.map(c => {
                     const leftPct = (c.frameStart / frameCount) * 100;
@@ -1216,21 +1215,21 @@ export const SketchShapeModal: React.FC = () => {
                 value={name}
                 disabled={busy}
                 onChange={e => setName(e.target.value)}
-                placeholder="造型名称..."
+                placeholder={t("sketch.namePlaceholder")}
               />
-              <span className="v2-tag">{curves.length} 条曲线</span>
+              <span className="v2-tag">{t("sketch.curveCount", { count: curves.length })}</span>
             </div>
 
             {/* Curve List */}
             <div className="v2-sketch-curve-list">
               {!curves.length ? (
                 <div className="v2-sketch-empty-list">
-                  在左侧画板按住拖动绘制轨迹；松手自动平滑拟合，每条曲线可单独标注意图。
+                  {t("sketch.listEmptyHint")}
                 </div>
               ) : (
                 curves.map(c => {
-                  const kindLbl = c.mode === "ellipse" ? "椭圆" : c.mode === "bezier" ? "贝塞尔" : "轨迹";
-                  const notePreview = c.note.trim() || `${kindLbl} · f${c.frameStart}-${c.frameEnd} · 点击右侧单独标注`;
+                  const kindLbl = c.mode === "ellipse" ? t("sketch.kindEllipse") : c.mode === "bezier" ? t("sketch.kindBezier") : t("sketch.kindPath");
+                  const notePreview = c.note.trim() || t("sketch.notePreview", { kind: kindLbl, start: c.frameStart, end: c.frameEnd });
                   return (
                     <div
                       key={c.id}
@@ -1242,7 +1241,7 @@ export const SketchShapeModal: React.FC = () => {
                       <button
                         type="button"
                         className="v2-sketch-cdel"
-                        title="删除该曲线"
+                        title={t("sketch.deleteCurveHint")}
                         disabled={busy}
                         onClick={e => {
                           e.stopPropagation();
@@ -1263,7 +1262,7 @@ export const SketchShapeModal: React.FC = () => {
                 <div className="v2-sketch-prop-head">
                   <span className="v2-sketch-cnum" style={{ background: selectedCurve.color }}>#{selectedCurve.index}</span>
                   <span style={{ fontWeight: 600, fontSize: 11.5 }}>
-                    {selectedCurve.mode === "ellipse" ? "范围标注与微调" : "曲线标注与平滑"}
+                    {selectedCurve.mode === "ellipse" ? t("sketch.propTitleEllipse") : t("sketch.propTitleCurve")}
                   </span>
                   <span className="mono" style={{ marginLeft: "auto", fontSize: 10.5, color: "var(--text-3)" }}>
                     {selectedCurve.mode === "ellipse"
@@ -1275,7 +1274,9 @@ export const SketchShapeModal: React.FC = () => {
                 {/* Compact refine action row */}
                 <div className="v2-sketch-refine-row">
                   <span className="v2-tag">
-                    {FITTED_LABELS[selectedCurve.fittedKind || ""] || (selectedCurve.mode === "bezier" ? "贝塞尔" : "平滑样条")}
+                    {selectedCurve.fittedKind && FITTED_KEYS.includes(selectedCurve.fittedKind as (typeof FITTED_KEYS)[number])
+                      ? t(`sketch.fitted.${selectedCurve.fittedKind}`)
+                      : selectedCurve.mode === "bezier" ? t("sketch.kindBezier") : t("sketch.fitted.smooth")}
                   </span>
                   <div style={{ display: "flex", gap: 4 }}>
                     {selectedCurve.mode === "ellipse" ? (
@@ -1291,7 +1292,7 @@ export const SketchShapeModal: React.FC = () => {
                             }, true)
                           }
                         >
-                          锁定正圆
+                          {t("sketch.lockCircle")}
                         </button>
                         <button
                           type="button"
@@ -1299,7 +1300,7 @@ export const SketchShapeModal: React.FC = () => {
                           disabled={busy}
                           onClick={() => updateSelectedCurve(c => ({ ...c, rotation: 0 }), true)}
                         >
-                          角度归零
+                          {t("sketch.resetAngle")}
                         </button>
                       </>
                     ) : (
@@ -1315,7 +1316,7 @@ export const SketchShapeModal: React.FC = () => {
                             }, true)
                           }
                         >
-                          再顺滑
+                          {t("sketch.smoothMore")}
                         </button>
                         {selectedCurve.mode !== "bezier" && (
                           <button
@@ -1329,7 +1330,7 @@ export const SketchShapeModal: React.FC = () => {
                               }, true)
                             }
                           >
-                            转贝塞尔
+                            {t("sketch.toBezier")}
                           </button>
                         )}
                         {selectedCurve.rawPoints && selectedCurve.rawPoints.length >= 2 && (
@@ -1344,7 +1345,7 @@ export const SketchShapeModal: React.FC = () => {
                               )
                             }
                           >
-                            还原原笔
+                            {t("sketch.restoreRaw")}
                           </button>
                         )}
                       </>
@@ -1354,7 +1355,7 @@ export const SketchShapeModal: React.FC = () => {
 
                 {selectedCurve.mode === "ellipse" && (
                   <div className="v2-sketch-inline-slider">
-                    <span>旋转</span>
+                    <span>{t("sketch.rotationLabel")}</span>
                     <input
                       type="range"
                       min={-180}
@@ -1372,7 +1373,7 @@ export const SketchShapeModal: React.FC = () => {
 
                 {/* Per-curve individual annotation (note) */}
                 <div className="v2-field" style={{ gap: 4 }}>
-                  <label>曲线 #{selectedCurve.index} 单独标注</label>
+                  <label>{t("sketch.noteLabel", { index: selectedCurve.index })}</label>
                   <textarea
                     className="v2-textarea v2-sketch-note"
                     rows={3}
@@ -1381,8 +1382,8 @@ export const SketchShapeModal: React.FC = () => {
                     onChange={e => updateSelectedCurve(c => ({ ...c, note: e.target.value }))}
                     placeholder={
                       selectedCurve.mode === "ellipse"
-                        ? `描述范围 #${selectedCurve.index} 的视觉与动态，例如：地面符文法阵旋转展开 / 冲击波扩散...`
-                        : `描述轨迹 #${selectedCurve.index} 的视觉与动态，例如：主斩击刀光沿此弧线高速劈落并炸出星芒...`
+                        ? t("sketch.notePlaceholderEllipse", { index: selectedCurve.index })
+                        : t("sketch.notePlaceholderCurve", { index: selectedCurve.index })
                     }
                   />
                 </div>
@@ -1390,19 +1391,19 @@ export const SketchShapeModal: React.FC = () => {
                 {workMode === "brush" && (
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                     <div className="v2-field" style={{ gap: 3 }}>
-                      <label>预设笔触</label>
+                      <label>{t("sketch.modeBrush")}</label>
                       <select
                         className="v2-select"
                         value={selectedCurve.brushId || "crescent_blade"}
                         onChange={e => updateSelectedCurve(c => ({ ...c, brushId: e.target.value }))}
                       >
-                        {textures.map(t => (
-                          <option key={t.id} value={t.id}>{t.name}</option>
+                        {textures.map(tex => (
+                          <option key={tex.id} value={tex.id}>{tex.name}</option>
                         ))}
                       </select>
                     </div>
                     <div className="v2-field" style={{ gap: 3 }}>
-                      <label>峰宽 ({selectedCurve.widthPeak}px)</label>
+                      <label>{t("sketch.widthPeakLabel", { width: selectedCurve.widthPeak })}</label>
                       <input
                         type="range"
                         min={3}
@@ -1416,14 +1417,14 @@ export const SketchShapeModal: React.FC = () => {
                 )}
               </div>
             ) : (
-              <div className="v2-sketch-prop-empty">选中任意一条曲线即可单独填写标注与平滑微调</div>
+              <div className="v2-sketch-prop-empty">{t("sketch.propEmpty")}</div>
             )}
 
             {/* AI Mode Compact Settings */}
             {workMode === "ai" && (
               <div className="v2-sketch-ai-box">
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                  <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-2)" }}>全局风格补充（可选）</span>
+                  <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-2)" }}>{t("sketch.globalStyleLabel")}</span>
                   <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
                     <div className="v2-create-seg">
                       <button
@@ -1432,7 +1433,7 @@ export const SketchShapeModal: React.FC = () => {
                         disabled={busy}
                         onClick={() => setAiMode("fast")}
                       >
-                        快速
+                        {t("composer.fastBtn")}
                       </button>
                       <button
                         type="button"
@@ -1441,14 +1442,14 @@ export const SketchShapeModal: React.FC = () => {
                         onClick={() => setAiMode("deep")}
                       >
                         <Brain size={11} />
-                        <span>深度</span>
+                        <span>{t("sketch.deepBtn")}</span>
                       </button>
                     </div>
                     <button
                       type="button"
                       className={`v2-btn icon sm ${customAudio ? "active" : ""}`}
                       disabled={busy}
-                      title="定制物理音效"
+                      title={t("sketch.audioHint")}
                       onClick={() => setCustomAudio(a => !a)}
                     >
                       <Volume2 size={12} />
@@ -1461,7 +1462,7 @@ export const SketchShapeModal: React.FC = () => {
                   disabled={busy}
                   value={globalPrompt}
                   onChange={e => setGlobalPrompt(e.target.value)}
-                  placeholder="补充整体质感（如：凌厉像素雷刀，各曲线严格按标注接力爆发）"
+                  placeholder={t("sketch.globalPromptPlaceholder")}
                 />
                 {stageText && (
                   <div style={{ fontSize: 11, color: "var(--accent-lime)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -1477,20 +1478,20 @@ export const SketchShapeModal: React.FC = () => {
           {busy && workMode === "ai" ? (
             <button className="v2-btn danger" onClick={() => abortRef.current?.abort()}>
               <Square size={12} />
-              <span>停止生成</span>
+              <span>{t("sketch.stopBtn")}</span>
             </button>
           ) : (
-            <button className="v2-btn" onClick={() => setSketchOpts(null)}>取消</button>
+            <button className="v2-btn" onClick={() => setSketchOpts(null)}>{t("common.cancel")}</button>
           )}
 
           {workMode === "ai" ? (
             <button className="v2-btn lime" onClick={generateFromSketchAi} disabled={busy || !curves.length}>
               <Sparkles size={13} />
-              <span>{busy ? "AI 生成中..." : "AI 沿曲线生成复合主体"}</span>
+              <span>{busy ? t("sketch.generating") : t("sketch.generateBtn")}</span>
             </button>
           ) : (
             <button className="v2-btn lime" onClick={saveAsCustomShape} disabled={busy || !curves.length}>
-              {busy ? "保存中..." : sketchOpts.boundNodeId ? "保存并更新节点" : "保存为预设画板并插入画布"}
+              {busy ? t("common.saving") : sketchOpts.boundNodeId ? t("sketch.saveUpdateNode") : t("sketch.saveInsert")}
             </button>
           )}
         </div>

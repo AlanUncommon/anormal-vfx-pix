@@ -1,3 +1,5 @@
+**[English](README_EN.md)** | 简体中文
+
 # Anormal VFX Pix — 白模四层可组合像素特效引擎与 AI 锻造工作室
 
 核心渲染与音效 SDK **零运行时外部依赖、纯 ES Module** 的程序化像素游戏特效（Pixel VFX）与同步程序化音效（DSP SFX）创作系统。  

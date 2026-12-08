@@ -16,6 +16,7 @@ import { bakeClipAudio } from "@sdk/audio/clip-audio.js";
 import { DEFAULT_TRANSFORM, normalizeTransform } from "@sdk/core/transform.js";
 import { PIXEL_NODE_TYPES, MC_NODE_TYPES, LAYER_NODE_TYPES } from "@sdk/core/categories.js";
 import { getHostBridge } from "@ui/bridge/index";
+import i18n from "@ui/i18n";
 import { computeDenseAutoLayout, findSmartNodePosition } from "@ui/utils/node-layout.js";
 import type {
   ClipRuntime,
@@ -275,7 +276,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
         set(s => ({
           tabs: s.tabs.map(tb => (tb.path === relPath ? { ...tb, saveState: "error" } : tb))
         }));
-        get().showToast(`保存失败：${err.message}`);
+        console.error("[save] failed", err);
+        get().showToast(i18n.t("store.toastSaveFailed"));
       }
     }, 520);
     saveTimers.set(relPath, t);
@@ -457,7 +459,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
           set({ studioSettings: saved });
         }
       } catch (err: any) {
-        get().showToast(`保存设置失败：${err.message}`);
+        console.error("[settings] save failed", err);
+        get().showToast(i18n.t("store.toastSaveSettingsFailed"));
       }
     },
 
@@ -533,7 +536,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         if (preferred2d) {
           await get().openFile(preferred2d.path).catch(() => {});
         } else {
-          await get().createNewEffect("curve", "", "像素斩击").catch(() => {});
+          await get().createNewEffect("curve", "", i18n.t("store.defaultPixelSlash")).catch(() => {});
         }
       }
     },
@@ -633,7 +636,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     async createNewEffect(preset, folder = "", name) {
-      const label = name || (preset === "blank" ? "空白特效" : "新建特效");
+      const label = name || (preset === "blank" ? i18n.t("store.blankEffect") : i18n.t("store.newEffect"));
       const fileObj = createVfxFile(preset, {
         name: label,
         pipeline: get().workspaceMode === "3d" && preset.startsWith("mc3d") ? "mc3d" : (preset.startsWith("mc3d") ? "mc3d" : "pixel")
@@ -651,13 +654,13 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     async createFolder(parentPath = "") {
-      const raw = window.prompt("输入新目录名称：", "新分类");
+      const raw = window.prompt(i18n.t("store.promptNewFolder"), i18n.t("store.newFolderDefault"));
       if (!raw?.trim()) return;
       const clean = raw.trim().replace(/[\\/:*?"<>|]/g, "_");
       const target = parentPath ? `${parentPath}/${clean}` : clean;
       await getHostBridge().mkdir(target);
       await get().refreshTree();
-      get().showToast(`已创建文件夹 ${clean}`);
+      get().showToast(i18n.t("store.toastFolderCreated", { name: clean }));
     },
 
     async renameEntry(oldPath, newName) {
@@ -695,13 +698,13 @@ export const useStudioStore = create<StudioState>((set, get) => {
               : s.activePath
       }));
       await get().refreshTree();
-      get().showToast(`已重命名为 ${clean.replace(/\.vfx\.json$/i, "")}`);
+      get().showToast(i18n.t("store.toastRenamed", { name: clean.replace(/\.vfx\.json$/i, "") }));
     },
 
     async duplicateFile(relPath) {
       const data = (await getHostBridge().readFile(relPath)) as VfxFile;
       const copy = structuredClone(data);
-      const baseName = `${copy.name || "特效"}_副本`;
+      const baseName = `${copy.name || i18n.t("store.effectDefaultName")}${i18n.t("store.copySuffix")}`;
       copy.name = baseName;
       copy.id = nextUid("vfx");
       const parent = relPath.includes("/") ? relPath.slice(0, relPath.lastIndexOf("/")) : "";
@@ -712,7 +715,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       await getHostBridge().writeFile(nextRel, copy);
       await get().refreshTree();
       await get().openFile(nextRel);
-      get().showToast(`已复制副本 ${baseName}`);
+      get().showToast(i18n.t("store.toastCopied", { name: baseName }));
     },
 
     async deleteEntry(relPath) {
@@ -726,7 +729,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       set({ tabs: nextTabs, activePath: nextActive });
       await get().refreshTree();
       if (nextActive) rebakeActive();
-      get().showToast(`已删除 ${relPath}`);
+      get().showToast(i18n.t("store.toastDeleted", { path: relPath }));
     },
 
     async moveEntry(fromPath, toFolder) {
@@ -749,7 +752,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
               : s.activePath
       }));
       await get().refreshTree();
-      get().showToast(`已移动到 ${toFolder || "根目录"}`);
+      get().showToast(i18n.t("store.toastMoved", { folder: toFolder || i18n.t("store.rootFolder") }));
     },
 
     async saveActiveNow() {
@@ -762,26 +765,26 @@ export const useStudioStore = create<StudioState>((set, get) => {
       set(s => ({
         tabs: s.tabs.map(tb => (tb.path === tab.path ? { ...tb, dirty: false, saveState: "saved" } : tb))
       }));
-      get().showToast(`已保存 ${tab.file.name}`);
+      get().showToast(i18n.t("store.toastSavedFile", { name: tab.file.name }));
     },
 
     async hideCatalogNode(key) {
       const hidden = Array.from(new Set([...get().hiddenNodes, key]));
       await getHostBridge().saveCatalog({ hidden, customPalettes: get().customPalettes });
       set({ hiddenNodes: hidden });
-      get().showToast("已从节点库隐藏（底部可一键恢复）");
+      get().showToast(i18n.t("store.toastHiddenFromDock"));
     },
 
     async restoreCatalogNodes() {
       await getHostBridge().saveCatalog({ hidden: [], customPalettes: get().customPalettes });
       set({ hiddenNodes: [] });
-      get().showToast("已恢复全部内置节点");
+      get().showToast(i18n.t("store.toastRestoredAllNodes"));
     },
 
     async deleteGeneratedAsset(kind, id) {
       await getHostBridge().deleteGeneratedAsset(kind, id);
       await get().reloadGeneratedManifest();
-      get().showToast(`已删除 AI 资产 ${id}`);
+      get().showToast(i18n.t("store.toastDeletedAiAsset", { id }));
     },
 
     async deleteCustomPalette(id) {
@@ -789,13 +792,13 @@ export const useStudioStore = create<StudioState>((set, get) => {
       await getHostBridge().saveCatalog({ hidden: get().hiddenNodes, customPalettes: nextPals });
       set({ customPalettes: nextPals });
       await get().reloadGeneratedManifest();
-      get().showToast("已删除自定义色板");
+      get().showToast(i18n.t("store.toastDeletedCustomPalette"));
     },
 
     async deleteCustomShape(id) {
       const res = await getHostBridge().deleteShape(id);
       set({ customShapes: res.shapes || [] });
-      get().showToast("已删除自定义形态");
+      get().showToast(i18n.t("store.toastDeletedCustomShape"));
     },
 
     undo() {
@@ -1046,7 +1049,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       });
       copy.x = pos.x;
       copy.y = pos.y;
-      if (copy.data?.name) copy.data.name = `${copy.data.name}_副本`;
+      if (copy.data?.name) copy.data.name = `${copy.data.name}${i18n.t("store.copySuffix")}`;
       if (copy.type === "composite" && Array.isArray(copy.data?.children)) {
         copy.data.children = copy.data.children.map((ch: VfxNode) => ({ ...ch, id: nextUid(ch.type.slice(0, 4)) }));
       }
@@ -1066,7 +1069,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const selSet = new Set(s.selectedNodeIds);
       const selectedLayers = tab.file.graph.nodes.filter(n => selSet.has(n.id) && LAYER_NODE_TYPES.has(n.type));
       if (selectedLayers.length < 2) {
-        s.showToast("请先框选至少 2 个主体/形态节点再合并");
+        s.showToast(i18n.t("store.mergeSelectHint"));
         return null;
       }
 
@@ -1092,7 +1095,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         y: Math.round(sumY / selectedLayers.length),
         bypass: false,
         data: {
-          name: name?.trim() || `复合主体 (${childNodes.length}部件)`,
+          name: name?.trim() || i18n.t("store.compositeName", { count: childNodes.length }),
           transform: { ...DEFAULT_TRANSFORM },
           children: childNodes
         }
@@ -1120,7 +1123,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       });
 
       set({ selectedNodeIds: [compId], activeCompositeChildId: null });
-      get().showToast(`已合并 ${childNodes.length} 个部件为复合节点`);
+      get().showToast(i18n.t("store.toastMerged", { count: childNodes.length }));
       return compId;
     },
 
@@ -1176,7 +1179,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (spawnedIds.length && typeof window !== "undefined") {
         requestAnimationFrame(() => window.dispatchEvent(new CustomEvent("vfx-auto-focus")));
       }
-      get().showToast(`已拆分为 ${spawnedIds.length} 个独立节点`);
+      get().showToast(i18n.t("store.toastSplit", { count: spawnedIds.length }));
       return true;
     },
 
@@ -1184,7 +1187,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const s = get();
       if (!PIXEL_NODE_TYPES.has(kind)) return null;
       if (s.workspaceMode === "2d" && MC_NODE_TYPES.has(kind)) {
-        s.showToast("当前处于 2D 像素工作区，请先切换顶栏至 3D MC 模式后再添加 3D 节点");
+        s.showToast(i18n.t("store.need3dModeHint"));
         return null;
       }
       const tab = s.tabs.find(t => t.path === s.activePath);
@@ -1200,13 +1203,13 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const id = nextUid(kind.slice(0, 4));
       let node: VfxNode;
       if (kind === "ribbon" || kind === "curve") {
-        node = makeDefaultRibbonNode(id, nx, ny, "新增条带") as VfxNode;
+        node = makeDefaultRibbonNode(id, nx, ny, i18n.t("store.nodeRibbonDefault")) as VfxNode;
       } else if (kind === "projectile") {
-        node = makeDefaultProjectileNode(id, nx, ny, "新增弹道") as VfxNode;
+        node = makeDefaultProjectileNode(id, nx, ny, i18n.t("store.nodeProjectileDefault")) as VfxNode;
       } else if (kind === "beam") {
-        node = makeDefaultBeamNode(id, nx, ny, "激光射线") as VfxNode;
+        node = makeDefaultBeamNode(id, nx, ny, i18n.t("store.nodeBeamDefault")) as VfxNode;
       } else if (kind === "emitter") {
-        node = makeDefaultEmitterNode(id, nx, ny, "循环状态") as VfxNode;
+        node = makeDefaultEmitterNode(id, nx, ny, i18n.t("store.nodeEmitterDefault")) as VfxNode;
       } else if (kind === "custom_shape") {
         const shape = s.customShapes.find((sh: any) => sh.id === assetId);
         node = {
@@ -1216,7 +1219,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
           y: ny,
           bypass: false,
           data: {
-            name: shape?.name || "自定义形态",
+            name: shape?.name || i18n.t("store.customShapeDefault"),
             shapeId: shape?.id || assetId || null,
             curves: shape?.curves ? structuredClone(shape.curves) : [],
             fps: shape?.fps || 24,
@@ -1278,7 +1281,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (layoutBounds && typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("vfx-fit-canvas", { detail: { bounds: layoutBounds } }));
       }
-      get().showToast("已按分类密集整理节点布局");
+      get().showToast(i18n.t("store.toastAutoLayout"));
     },
 
     updateStageSetting(patch) {
@@ -1321,7 +1324,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         },
         { pushUndo: true, rebake: "full" }
       );
-      get().showToast(`画布尺寸已设为 ${next.width}×${next.height}`);
+      get().showToast(i18n.t("store.toastCanvasSize", { width: next.width, height: next.height }));
     },
 
     toggleWhitebox() {

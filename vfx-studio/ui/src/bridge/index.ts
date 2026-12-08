@@ -4,6 +4,7 @@
  * otherwise routes cleanly through Web HTTP endpoints served by `vfx-studio/server.mjs`.
  */
 import type { GenerateProgressEvent, StudioHostBridge } from "@host/bridge-types";
+import i18n from "@ui/i18n";
 
 async function reqJson(url: string, init?: RequestInit): Promise<any> {
   const res = await fetch(url, init);
@@ -168,7 +169,7 @@ function createWebBridge(): StudioHostBridge {
           if (ev.type === "result") finalResult = ev.data;
         } catch {}
       }
-      if (!finalResult) throw new Error("生成流提前结束");
+      if (!finalResult) throw new Error(i18n.t("errors.streamEndedEarly"));
       return finalResult;
     },
     async handoffGenerateJob(jobId) {

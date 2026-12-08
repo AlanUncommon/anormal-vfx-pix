@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Check,
   Copy,
@@ -33,11 +34,14 @@ import {
 } from "@sdk/core/math.js";
 import * as PIXELFX_KIT from "@sdk/core/pixelfx-kit.js";
 import {
-  COMMUNITY_PIXELFX_PRESETS,
-  VFX_LIFECYCLE_PHASES,
-  VFX_THEME_CATEGORIES,
+  getCommunityPixelfxPresets,
+  getVfxLifecyclePhases,
+  getVfxThemeCategories,
+  type CommunityPixelfxPreset,
   type VfxLifecyclePhase,
-  type VfxThemeCategory
+  type VfxLifecyclePhaseMeta,
+  type VfxThemeCategory,
+  type VfxThemeMeta
 } from "@ui/config/studio-modules";
 import { getHostBridge } from "@ui/bridge/index";
 import { useStudioStore } from "@ui/store/studio-store";
@@ -59,21 +63,23 @@ const CARD_PALETTE_HINTS: Record<string, string> = {
   crimson_cross_finale: "crimson"
 };
 
-const PHASE_META_MAP: Record<VfxLifecyclePhase, (typeof VFX_LIFECYCLE_PHASES)[number]> =
-  VFX_LIFECYCLE_PHASES.reduce((acc, item) => {
+function getPhaseMetaMap(): Record<VfxLifecyclePhase, VfxLifecyclePhaseMeta> {
+  return getVfxLifecyclePhases().reduce((acc, item) => {
     acc[item.id] = item;
     return acc;
-  }, {} as Record<VfxLifecyclePhase, (typeof VFX_LIFECYCLE_PHASES)[number]>);
+  }, {} as Record<VfxLifecyclePhase, VfxLifecyclePhaseMeta>);
+}
 
-const THEME_META_MAP: Record<VfxThemeCategory, (typeof VFX_THEME_CATEGORIES)[number]> =
-  VFX_THEME_CATEGORIES.reduce((acc, item) => {
+function getThemeMetaMap(): Record<VfxThemeCategory, VfxThemeMeta> {
+  return getVfxThemeCategories().reduce((acc, item) => {
     acc[item.id] = item;
     return acc;
-  }, {} as Record<VfxThemeCategory, (typeof VFX_THEME_CATEGORIES)[number]>);
+  }, {} as Record<VfxThemeCategory, VfxThemeMeta>);
+}
 
 function resolveCardThemeCategory(card: any): VfxThemeCategory {
   const raw = String(card?.themeCategory || "").trim().toLowerCase() as VfxThemeCategory;
-  if (raw && raw in THEME_META_MAP) return raw;
+  if (raw && raw in getThemeMetaMap()) return raw;
   const hay = `${card?.id || ""} ${card?.name || ""} ${card?.subCategory || ""} ${(card?.tags || []).join(" ")}`.toLowerCase();
   if (/sword|fist|hammer|finale|剑|拳|重锤|绝杀/.test(hay)) return "weapon_martial";
   if (/slash|cleave|claw|thrust|scythe|blade|draw|斩|刀|利爪|突刺|镰|拔刀|月牙/.test(hay)) return "melee";
@@ -422,6 +428,7 @@ const CardLoopCanvas: React.FC<{ card: any; registry: any; size?: number }> = Re
 });
 
 export const ReferenceGalleryView: React.FC = () => {
+  const { t } = useTranslation();
   const cards = useStudioStore(s => s.cards);
   const registry = useStudioStore(s => s.registry);
   const refreshCards = useStudioStore(s => s.refreshCards);
@@ -450,18 +457,18 @@ export const ReferenceGalleryView: React.FC = () => {
     return list.length
       ? list
       : [
-          { id: "azure", name: "霁蓝" },
-          { id: "crimson", name: "绯红" },
-          { id: "aurum", name: "鎏金" },
-          { id: "amethyst", name: "紫晶" },
-          { id: "jade", name: "青玉" },
-          { id: "elem_fire", name: "烈焰火" },
-          { id: "elem_ice", name: "寒霜冰" },
-          { id: "elem_thunder", name: "高压雷" },
-          { id: "elem_void", name: "虚空紫" },
-          { id: "elem_holy", name: "圣辉金" }
+          { id: "azure", name: t("gallery.palettes.azure") },
+          { id: "crimson", name: t("gallery.palettes.crimson") },
+          { id: "aurum", name: t("gallery.palettes.aurum") },
+          { id: "amethyst", name: t("gallery.palettes.amethyst") },
+          { id: "jade", name: t("gallery.palettes.jade") },
+          { id: "elem_fire", name: t("gallery.palettes.elem_fire") },
+          { id: "elem_ice", name: t("gallery.palettes.elem_ice") },
+          { id: "elem_thunder", name: t("gallery.palettes.elem_thunder") },
+          { id: "elem_void", name: t("gallery.palettes.elem_void") },
+          { id: "elem_holy", name: t("gallery.palettes.elem_holy") }
         ];
-  }, [registry]);
+  }, [registry, t]);
 
   const normalizedCards = useMemo(
     () =>
@@ -512,18 +519,18 @@ export const ReferenceGalleryView: React.FC = () => {
       if (phaseFilter !== "all" && c.phase !== phaseFilter) return false;
       if (themeFilter !== "all" && c.themeCategory !== themeFilter) return false;
       if (q) {
-        const phaseLabel = PHASE_META_MAP[c.phase as VfxLifecyclePhase]?.label || "";
-        const themeLabel = THEME_META_MAP[c.themeCategory as VfxThemeCategory]?.label || "";
+        const phaseLabel = getPhaseMetaMap()[c.phase as VfxLifecyclePhase]?.label || "";
+        const themeLabel = getThemeMetaMap()[c.themeCategory as VfxThemeCategory]?.label || "";
         const hay = `${c.name} ${c.id} ${phaseLabel} ${themeLabel} ${c.subCategory || ""} ${c.summary || ""} ${(c.triggers || []).join(" ")} ${(c.tags || []).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [sourcePool, query, phaseFilter, themeFilter]);
+  }, [sourcePool, query, phaseFilter, themeFilter, t]);
 
   const filteredCommunity = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return COMMUNITY_PIXELFX_PRESETS.filter(p => {
+    return getCommunityPixelfxPresets().filter(p => {
       if (phaseFilter !== "all" && p.phase !== phaseFilter) return false;
       if (q) {
         const hay = `${p.name} ${p.trigger} ${p.summary} ${(p.tags || []).join(" ")}`.toLowerCase();
@@ -531,15 +538,15 @@ export const ReferenceGalleryView: React.FC = () => {
       }
       return true;
     });
-  }, [query, phaseFilter]);
+  }, [query, phaseFilter, t]);
 
   const groupedSections = useMemo(() => {
     if (phaseFilter !== "all" || themeFilter !== "all" || query.trim()) return null;
-    return VFX_LIFECYCLE_PHASES.map(meta => ({
+    return getVfxLifecyclePhases().map(meta => ({
       meta,
       items: filteredCards.filter(c => c.phase === meta.id)
     })).filter(sec => sec.items.length > 0);
-  }, [filteredCards, phaseFilter, themeFilter, query]);
+  }, [filteredCards, phaseFilter, themeFilter, query, t]);
 
   const openCardEditor = async (card: any) => {
     try {
@@ -559,7 +566,8 @@ export const ReferenceGalleryView: React.FC = () => {
       const firstCode = Object.values<string>(full.srcFiles || {})[0] || "";
       setEditCode(firstCode);
     } catch (err: any) {
-      showToast(`读取参考卡详情失败：${err.message}`);
+      console.error("[gallery] read card detail failed", err);
+      showToast(t("gallery.toastReadFailed"));
     }
   };
 
@@ -569,7 +577,7 @@ export const ReferenceGalleryView: React.FC = () => {
     setTimeout(() => {
       window.dispatchEvent(new CustomEvent("vfx-insert-mention", { detail: { trigger: trig } }));
     }, 60);
-    showToast(`已在工作台插入 @${trig}`);
+    showToast(t("gallery.toastInserted", { trigger: trig }));
   };
 
   const handleSaveEditedCard = async (asClone = false) => {
@@ -604,9 +612,10 @@ export const ReferenceGalleryView: React.FC = () => {
       cardFramesCache.clear();
       await refreshCards();
       if (res?.card) setSelectedCard({ ...res.card, phase: resolveCardPhase(res.card) });
-      showToast(asClone || selectedCard.builtin ? `已另存为自定义参考卡「${payload.name}」` : `已保存修改「${payload.name}」`);
+      showToast(asClone || selectedCard.builtin ? t("gallery.toastCloned", { name: payload.name }) : t("gallery.toastSavedCard", { name: payload.name }));
     } catch (err: any) {
-      showToast(`保存失败：${err.message}`);
+      console.error("[gallery] save card failed", err);
+      showToast(t("gallery.toastSaveFailed"));
     } finally {
       setSaving(false);
     }
@@ -614,17 +623,18 @@ export const ReferenceGalleryView: React.FC = () => {
 
   const handleDeleteCard = async (card: any) => {
     if (card.builtin) {
-      showToast("内置母卡不可直接删除，可另存副本后自定义");
+      showToast(t("gallery.toastBuiltinLocked"));
       return;
     }
-    if (!window.confirm(`确定要删除自定义参考卡「${card.name}」吗？`)) return;
+    if (!window.confirm(t("gallery.confirmDeleteCard", { name: card.name }))) return;
     try {
       await getHostBridge().deleteCard?.(card.id);
       if (selectedCard?.id === card.id) setSelectedCard(null);
       await refreshCards();
-      showToast(`已删除参考卡「${card.name}」`);
+      showToast(t("gallery.toastDeletedCard", { name: card.name }));
     } catch (err: any) {
-      showToast(`删除失败：${err.message}`);
+      console.error("[gallery] delete card failed", err);
+      showToast(t("gallery.toastDeleteFailed"));
     }
   };
 
@@ -638,16 +648,17 @@ export const ReferenceGalleryView: React.FC = () => {
       a.download = `${card.id}.vfxcard.json`;
       a.click();
       URL.revokeObjectURL(url);
-      showToast(`已导出 ${card.id}.vfxcard.json`);
+      showToast(t("gallery.toastExportedCard", { file: `${card.id}.vfxcard.json` }));
     } catch (err: any) {
-      showToast(`导出失败：${err.message}`);
+      console.error("[gallery] export card failed", err);
+      showToast(t("gallery.toastExportFailed"));
     }
   };
 
   const isPresetInstalled = (trigger: string) =>
     (cards || []).some(c => (c.triggers || []).includes(trigger));
 
-  const handleEnableCommunityPreset = async (preset: (typeof COMMUNITY_PIXELFX_PRESETS)[number]) => {
+  const handleEnableCommunityPreset = async (preset: CommunityPixelfxPreset) => {
     try {
       await getHostBridge().importPixelfxSample?.({
         name: preset.name,
@@ -658,17 +669,18 @@ export const ReferenceGalleryView: React.FC = () => {
         code: preset.code
       });
       await refreshCards();
-      showToast(`已启用「${preset.name}」，可随时 @${preset.trigger} 调用`);
+      showToast(t("gallery.toastPresetEnabled", { name: preset.name, trigger: preset.trigger }));
     } catch (err: any) {
-      showToast(`启用失败：${err.message}`);
+      console.error("[gallery] enable preset failed", err);
+      showToast(t("gallery.toastEnableFailed"));
     }
   };
 
   const renderCardTile = (c: any) => {
     const isSelected = selectedCard?.id === c.id;
     const phase = resolveCardPhase(c);
-    const phaseMeta = PHASE_META_MAP[phase];
-    const themeMeta = THEME_META_MAP[resolveCardThemeCategory(c)];
+    const phaseMeta = getPhaseMetaMap()[phase];
+    const themeMeta = getThemeMetaMap()[resolveCardThemeCategory(c)];
     return (
       <div
         key={c.id}
@@ -682,7 +694,7 @@ export const ReferenceGalleryView: React.FC = () => {
             <span>{phaseMeta.shortLabel}</span>
           </span>
           <span className={`v2-gallery-badge right ${c.builtin ? "" : "custom"}`}>
-            {themeMeta?.shortLabel ? `${themeMeta.shortLabel}·` : ""}{c.subCategory || (c.builtin ? "内置" : "我的资产")}
+            {themeMeta?.shortLabel ? `${themeMeta.shortLabel}·` : ""}{c.subCategory || (c.builtin ? t("gallery.builtinBadge") : t("gallery.myAssetBadge"))}
           </span>
         </div>
 
@@ -693,7 +705,7 @@ export const ReferenceGalleryView: React.FC = () => {
             </span>
             <span className="mono v2-gallery-trig">@{c.triggers?.[0] || c.id}</span>
           </div>
-          <p className="v2-gallery-desc">{c.summary || "点击查看详细编排与设计规范"}</p>
+          <p className="v2-gallery-desc">{c.summary || t("gallery.descFallback")}</p>
 
           {(c.tags || []).length > 0 && (
             <div className="v2-gallery-tags">
@@ -712,18 +724,18 @@ export const ReferenceGalleryView: React.FC = () => {
               onClick={() => handleUseInWorkbench(c)}
             >
               <Sparkles size={11} />
-              <span>@引用到工作台</span>
+              <span>{t("gallery.useInWorkbench")}</span>
             </button>
             <button
               className="v2-btn icon sm"
-              title="编辑与管理资产"
+              title={t("gallery.editHint")}
               onClick={() => openCardEditor(c)}
             >
               <Pencil size={11} />
             </button>
             <button
               className="v2-btn icon sm"
-              title="导出 .vfxcard.json"
+              title={t("gallery.exportHint")}
               onClick={() => handleExportCard(c)}
             >
               <Download size={11} />
@@ -731,7 +743,7 @@ export const ReferenceGalleryView: React.FC = () => {
             {!c.builtin && (
               <button
                 className="v2-btn icon sm danger"
-                title="删除自定义参考卡"
+                title={t("gallery.deleteHint")}
                 onClick={() => handleDeleteCard(c)}
               >
                 <Trash2 size={11} />
@@ -755,9 +767,9 @@ export const ReferenceGalleryView: React.FC = () => {
       {/* Gallery Header */}
       <header className="v2-page-header">
         <div>
-          <h1 className="v2-page-title">生命周期参考卡画廊</h1>
+          <h1 className="v2-page-title">{t("gallery.pageTitle")}</h1>
           <p className="v2-page-sub">
-            按像素特效生命周期「起势 → 过程 → 消散」体系分类沉淀，实时循环演示动态轮廓与节拍，支持一键 @引用到工作台编排复合特效。
+            {t("gallery.pageSub")}
           </p>
         </div>
 
@@ -767,21 +779,21 @@ export const ReferenceGalleryView: React.FC = () => {
             onClick={() => window.dispatchEvent(new CustomEvent("vfx-open-card-modal", { detail: { mode: "import" } }))}
           >
             <FileInput size={13} />
-            <span>粘贴 / 导入参考卡</span>
+            <span>{t("gallery.importBtn")}</span>
           </button>
           <button
             className="v2-btn lime"
             onClick={() => window.dispatchEvent(new CustomEvent("vfx-open-card-modal", { detail: { mode: "save" } }))}
           >
             <Plus size={13} />
-            <span>存当前工程为参考卡</span>
+            <span>{t("gallery.saveCurrentBtn")}</span>
           </button>
         </div>
       </header>
 
       {/* Dual-Axis Filter Toolbar: Lifecycle Phases + Source & Search */}
       <div className="v2-gallery-toolbar">
-        <div className="v2-phase-tabs" role="tablist" aria-label="特效生命周期分类">
+        <div className="v2-phase-tabs" role="tablist" aria-label={t("gallery.phaseTabsAria")}>
           <button
             type="button"
             role="tab"
@@ -789,13 +801,13 @@ export const ReferenceGalleryView: React.FC = () => {
             className={`v2-phase-tab ${phaseFilter === "all" ? "active" : ""}`}
             onClick={() => setPhaseFilter("all")}
           >
-            <span>全部阶段</span>
-            <span className="v2-phase-count">{sourceFilter === "community" ? COMMUNITY_PIXELFX_PRESETS.length : totalPoolCount}</span>
+            <span>{t("gallery.allPhases")}</span>
+            <span className="v2-phase-count">{sourceFilter === "community" ? getCommunityPixelfxPresets().length : totalPoolCount}</span>
           </button>
-          {VFX_LIFECYCLE_PHASES.map(meta => {
+          {getVfxLifecyclePhases().map(meta => {
             const count =
               sourceFilter === "community"
-                ? COMMUNITY_PIXELFX_PRESETS.filter(p => p.phase === meta.id).length
+                ? getCommunityPixelfxPresets().filter(p => p.phase === meta.id).length
                 : phaseCounts[meta.id] || 0;
             return (
               <button
@@ -821,7 +833,7 @@ export const ReferenceGalleryView: React.FC = () => {
             <input
               className="v2-input"
               style={{ border: "none", background: "transparent", flex: 1 }}
-              placeholder="搜索名称、@触发词、题材或标签..."
+              placeholder={t("gallery.searchPlaceholder")}
               value={query}
               onChange={e => setQuery(e.target.value)}
             />
@@ -829,10 +841,10 @@ export const ReferenceGalleryView: React.FC = () => {
 
           <div className="v2-mode-seg">
             {[
-              { id: "all", label: `全部 (${normalizedCards.length})` },
-              { id: "builtin", label: `内置 (${normalizedCards.filter(c => c.builtin).length})` },
-              { id: "user", label: `自定义 (${normalizedCards.filter(c => !c.builtin).length})` },
-              { id: "community", label: `社区 (${COMMUNITY_PIXELFX_PRESETS.length})` }
+              { id: "all", label: t("gallery.sourceAll", { count: normalizedCards.length }) },
+              { id: "builtin", label: t("gallery.sourceBuiltin", { count: normalizedCards.filter(c => c.builtin).length }) },
+              { id: "user", label: t("gallery.sourceUser", { count: normalizedCards.filter(c => !c.builtin).length }) },
+              { id: "community", label: t("gallery.sourceCommunity", { count: getCommunityPixelfxPresets().length }) }
             ].map(tab => (
               <button
                 key={tab.id}
@@ -848,7 +860,7 @@ export const ReferenceGalleryView: React.FC = () => {
 
         {/* Axis 2: 10 Theme Category Pills */}
         {sourceFilter !== "community" && (
-          <div className="v2-theme-strip" role="tablist" aria-label="特效题材分类">
+          <div className="v2-theme-strip" role="tablist" aria-label={t("gallery.themeStripAria")}>
             <button
               type="button"
               role="tab"
@@ -856,12 +868,12 @@ export const ReferenceGalleryView: React.FC = () => {
               className={`v2-theme-pill ${themeFilter === "all" ? "active" : ""}`}
               onClick={() => setThemeFilter("all")}
             >
-              <span>全题材</span>
+              <span>{t("gallery.allThemes")}</span>
               <span className="v2-phase-count">
                 {phaseFilter === "all" ? sourcePool.length : phaseCounts[phaseFilter] || 0}
               </span>
             </button>
-            {VFX_THEME_CATEGORIES.map(tMeta => {
+            {getVfxThemeCategories().map(tMeta => {
               const cnt = themeCounts[tMeta.id] || 0;
               return (
                 <button
@@ -889,7 +901,7 @@ export const ReferenceGalleryView: React.FC = () => {
             <div className="v2-gallery-grid">
               {filteredCommunity.map(p => {
                 const installed = isPresetInstalled(p.trigger);
-                const phaseMeta = PHASE_META_MAP[p.phase];
+                const phaseMeta = getPhaseMetaMap()[p.phase];
                 return (
                   <div key={p.id} className="v2-gallery-card">
                     <div className="v2-gallery-stage">
@@ -910,7 +922,7 @@ export const ReferenceGalleryView: React.FC = () => {
                         <PhaseIcon phase={p.phase} size={10} />
                         <span>{phaseMeta.shortLabel}</span>
                       </span>
-                      <span className="v2-gallery-badge right">社区精选</span>
+                      <span className="v2-gallery-badge right">{t("gallery.communityBadge")}</span>
                     </div>
                     <div className="v2-gallery-info">
                       <div className="v2-gallery-card-head">
@@ -926,7 +938,7 @@ export const ReferenceGalleryView: React.FC = () => {
                           onClick={() => handleEnableCommunityPreset(p)}
                         >
                           {installed ? <Check size={12} /> : <Plus size={12} />}
-                          <span>{installed ? "已启用到画廊" : "一键启用"}</span>
+                          <span>{installed ? t("gallery.installedBtn") : t("gallery.installBtn")}</span>
                         </button>
                       </div>
                     </div>
@@ -935,7 +947,7 @@ export const ReferenceGalleryView: React.FC = () => {
               })}
               {filteredCommunity.length === 0 && (
                 <div style={{ gridColumn: "1 / -1", padding: 36, textAlign: "center", color: "var(--text-3)" }}>
-                  当前阶段暂无匹配的社区精选预设。
+                  {t("gallery.communityEmpty")}
                 </div>
               )}
             </div>
@@ -950,7 +962,7 @@ export const ReferenceGalleryView: React.FC = () => {
                         <span>0{idx + 1}</span>
                       </span>
                       <h2 className="v2-gallery-section-title">{sec.meta.label}</h2>
-                      <span className="v2-gallery-section-count">{sec.items.length} 项</span>
+                      <span className="v2-gallery-section-count">{t("gallery.itemCount", { count: sec.items.length })}</span>
                     </div>
                     <div className="v2-gallery-section-meta">
                       <span>{sec.meta.subtitle}</span>
@@ -970,19 +982,19 @@ export const ReferenceGalleryView: React.FC = () => {
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <span className={`v2-gallery-phase-badge inline phase-${phaseFilter}`}>
                       <PhaseIcon phase={phaseFilter} size={11} />
-                      <span>{PHASE_META_MAP[phaseFilter].shortLabel}</span>
+                      <span>{getPhaseMetaMap()[phaseFilter].shortLabel}</span>
                     </span>
-                    <span style={{ fontWeight: 600, fontSize: 13 }}>{PHASE_META_MAP[phaseFilter].label}</span>
-                    <span style={{ fontSize: 12, color: "var(--text-3)" }}>— {PHASE_META_MAP[phaseFilter].subtitle}</span>
+                    <span style={{ fontWeight: 600, fontSize: 13 }}>{getPhaseMetaMap()[phaseFilter].label}</span>
+                    <span style={{ fontSize: 12, color: "var(--text-3)" }}>— {getPhaseMetaMap()[phaseFilter].subtitle}</span>
                   </div>
-                  <span className="mono v2-gallery-section-timing">{PHASE_META_MAP[phaseFilter].timingHint}</span>
+                  <span className="mono v2-gallery-section-timing">{getPhaseMetaMap()[phaseFilter].timingHint}</span>
                 </div>
               )}
               <div className="v2-gallery-grid">
                 {filteredCards.map(renderCardTile)}
                 {filteredCards.length === 0 && (
                   <div style={{ gridColumn: "1 / -1", padding: 36, textAlign: "center", color: "var(--text-3)" }}>
-                    未找到匹配的参考卡。你可以切换生命周期阶段或点击右上角「存当前工程为参考卡」创建新资产。
+                    {t("gallery.emptyResult")}
                   </div>
                 )}
               </div>
@@ -997,7 +1009,7 @@ export const ReferenceGalleryView: React.FC = () => {
               <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
                 <Sparkles size={14} color="var(--accent-lime)" />
                 <span style={{ fontWeight: 600, fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  资产详情 · {selectedCard.name}
+                  {t("gallery.detailTitle", { name: selectedCard.name })}
                 </span>
               </div>
               <button className="v2-btn icon sm" onClick={() => setSelectedCard(null)}>
@@ -1015,19 +1027,19 @@ export const ReferenceGalleryView: React.FC = () => {
               </div>
 
               <div className="v2-field">
-                <label>参考卡名称</label>
+                <label>{t("gallery.nameLabel")}</label>
                 <input className="v2-input" value={editName} onChange={e => setEditName(e.target.value)} />
               </div>
 
               <div className="v2-grid-2">
                 <div className="v2-field">
-                  <label>生命周期阶段</label>
+                  <label>{t("gallery.phaseLabel")}</label>
                   <select
                     className="v2-select"
                     value={editPhase}
                     onChange={e => setEditPhase(e.target.value as VfxLifecyclePhase)}
                   >
-                    {VFX_LIFECYCLE_PHASES.map(p => (
+                    {getVfxLifecyclePhases().map(p => (
                       <option key={p.id} value={p.id}>
                         {p.label}
                       </option>
@@ -1035,7 +1047,7 @@ export const ReferenceGalleryView: React.FC = () => {
                   </select>
                 </div>
                 <div className="v2-field">
-                  <label>预览色板</label>
+                  <label>{t("gallery.previewPaletteLabel")}</label>
                   <select
                     className="v2-select"
                     value={editPaletteId}
@@ -1052,13 +1064,13 @@ export const ReferenceGalleryView: React.FC = () => {
 
               <div className="v2-grid-2">
                 <div className="v2-field">
-                  <label>题材大类</label>
+                  <label>{t("gallery.themeLabel")}</label>
                   <select
                     className="v2-select"
                     value={editThemeCategory}
                     onChange={e => setEditThemeCategory(e.target.value as VfxThemeCategory)}
                   >
-                    {VFX_THEME_CATEGORIES.map(tc => (
+                    {getVfxThemeCategories().map(tc => (
                       <option key={tc.id} value={tc.id}>
                         {tc.label}
                       </option>
@@ -1066,33 +1078,33 @@ export const ReferenceGalleryView: React.FC = () => {
                   </select>
                 </div>
                 <div className="v2-field">
-                  <label>细分类型</label>
+                  <label>{t("gallery.subCategoryLabel")}</label>
                   <input
                     className="v2-input"
                     value={editSubCategory}
                     onChange={e => setEditSubCategory(e.target.value)}
-                    placeholder="如：高速斩弧 / 引力黑洞"
+                    placeholder={t("gallery.subCategoryPlaceholder")}
                   />
                 </div>
               </div>
 
               <div className="v2-field">
-                <label>@触发词（逗号分隔）</label>
+                <label>{t("gallery.triggersLabel")}</label>
                 <input className="v2-input mono" value={editTriggers} onChange={e => setEditTriggers(e.target.value)} />
               </div>
 
               <div className="v2-field">
-                <label>分类标签（逗号分隔）</label>
+                <label>{t("gallery.tagsLabel")}</label>
                 <input className="v2-input" value={editTags} onChange={e => setEditTags(e.target.value)} />
               </div>
 
               <div className="v2-field">
-                <label>核心摘要</label>
+                <label>{t("gallery.summaryLabel")}</label>
                 <input className="v2-input" value={editSummary} onChange={e => setEditSummary(e.target.value)} />
               </div>
 
               <div className="v2-field">
-                <label>设计思路规范（design-cot.md）</label>
+                <label>{t("gallery.cotLabel")}</label>
                 <textarea
                   className="v2-textarea mono"
                   style={{ height: 104, fontSize: 11 }}
@@ -1102,7 +1114,7 @@ export const ReferenceGalleryView: React.FC = () => {
               </div>
 
               <div className="v2-field">
-                <label>参考渲染源码（src/reference.js，选填）</label>
+                <label>{t("gallery.codeLabel")}</label>
                 <textarea
                   className="v2-textarea mono"
                   style={{ height: 112, fontSize: 10.5 }}
@@ -1116,7 +1128,7 @@ export const ReferenceGalleryView: React.FC = () => {
               {!selectedCard.builtin && (
                 <button className="v2-btn sm danger" onClick={() => handleDeleteCard(selectedCard)}>
                   <Trash2 size={12} />
-                  <span>删除</span>
+                  <span>{t("common.delete")}</span>
                 </button>
               )}
               <button
@@ -1124,11 +1136,11 @@ export const ReferenceGalleryView: React.FC = () => {
                 onClick={async () => {
                   const bundle = await getHostBridge().exportCardBundle?.(selectedCard.id);
                   await navigator.clipboard?.writeText(JSON.stringify(bundle, null, 2)).catch(() => {});
-                  showToast("已复制 .vfxcard 分享 JSON");
+                  showToast(t("gallery.toastCopiedShare"));
                 }}
               >
                 <Copy size={12} />
-                <span>复制分享</span>
+                <span>{t("cards.copyShare")}</span>
               </button>
               <button
                 className="v2-btn sm lime"
@@ -1136,7 +1148,7 @@ export const ReferenceGalleryView: React.FC = () => {
                 onClick={() => handleSaveEditedCard(Boolean(selectedCard.builtin))}
               >
                 <Save size={12} />
-                <span>{selectedCard.builtin ? "另存为自定义副本" : saving ? "保存中..." : "保存修改"}</span>
+                <span>{selectedCard.builtin ? t("gallery.saveAsClone") : saving ? t("common.saving") : t("gallery.saveChanges")}</span>
               </button>
             </div>
           </aside>

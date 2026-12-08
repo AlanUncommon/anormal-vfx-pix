@@ -19,6 +19,7 @@ import {
   Wand2,
   Zap
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { getHostBridge } from "@ui/bridge/index";
 import { useStudioStore } from "@ui/store/studio-store";
 import type { FsEntry } from "@host/bridge-types";
@@ -29,14 +30,14 @@ interface FileCtxMenu {
   target: FsEntry | null;
 }
 
-const PARAMETRIC_SHAPES = [
-  { kind: "ribbon", assetId: null, name: "条带斩击", desc: "可调轨迹与收尖的刀光弧线" },
-  { kind: "projectile", assetId: null, name: "弹道飞行", desc: "发射器与拖尾飞弹" },
-  { kind: "beam", assetId: null, name: "激光射线", desc: "蓄力-保持-消散三段光束" },
-  { kind: "emitter", assetId: null, name: "循环状态", desc: "护盾/环绕/上升/霜晶/治愈" }
-];
-
 export const LeftResourceDock: React.FC = () => {
+  const { t } = useTranslation();
+  const parametricShapes = [
+    { kind: "ribbon", assetId: null, name: t("dock.shapeRibbon"), desc: t("dock.shapeRibbonDesc") },
+    { kind: "projectile", assetId: null, name: t("dock.shapeProjectile"), desc: t("dock.shapeProjectileDesc") },
+    { kind: "beam", assetId: null, name: t("dock.shapeBeam"), desc: t("dock.shapeBeamDesc") },
+    { kind: "emitter", assetId: null, name: t("dock.shapeEmitter"), desc: t("dock.shapeEmitterDesc") }
+  ];
   const leftDockOpen = useStudioStore(s => s.leftDockOpen);
   const leftTab = useStudioStore(s => s.leftTab);
   const setLeftTab = useStudioStore(s => s.setLeftTab);
@@ -109,8 +110,8 @@ export const LeftResourceDock: React.FC = () => {
   };
 
   const modeTemplates = useMemo(() => {
-    return (templates || []).filter(t => {
-      const pipe = t.pipeline || t.data?.pipeline || "pixel";
+    return (templates || []).filter(tpl => {
+      const pipe = tpl.pipeline || tpl.data?.pipeline || "pixel";
       return workspaceMode === "3d" ? pipe === "mc3d" : pipe !== "mc3d";
     });
   }, [templates, workspaceMode]);
@@ -191,7 +192,7 @@ export const LeftResourceDock: React.FC = () => {
 
   const quickSpawn = (kind: string, assetId: string | null) => {
     const id = spawnNode(kind, assetId);
-    if (id) showToast("已添加到画布");
+    if (id) showToast(t("dock.toastAddedToCanvas"));
   };
 
   const handleFileContextMenu = (e: React.MouseEvent, target: FsEntry | null) => {
@@ -204,23 +205,25 @@ export const LeftResourceDock: React.FC = () => {
 
   const handleRenameEntry = async (entry: FsEntry) => {
     setCtxMenu(null);
-    const next = window.prompt("输入新名称：", entry.name);
+    const next = window.prompt(t("dock.renamePrompt"), entry.name);
     if (!next?.trim() || next.trim() === entry.name) return;
     try {
       await renameEntry(entry.path, next.trim());
     } catch (err: any) {
-      showToast(`重命名失败：${err.message}`);
+      console.error("[dock] rename failed", err);
+      showToast(t("dock.toastRenameFailed"));
     }
   };
 
   const handleDeleteEntry = async (entry: FsEntry) => {
     setCtxMenu(null);
-    const ok = window.confirm(`确定要永久删除「${entry.name}」吗？此操作无法撤销。`);
+    const ok = window.confirm(t("dock.confirmDeleteEntry", { name: entry.name }));
     if (!ok) return;
     try {
       await deleteEntry(entry.path);
     } catch (err: any) {
-      showToast(`删除失败：${err.message}`);
+      console.error("[dock] delete failed", err);
+      showToast(t("dock.toastDeleteFailed"));
     }
   };
 
@@ -255,7 +258,7 @@ export const LeftResourceDock: React.FC = () => {
               }}
               onClick={() => toggleFolder(item.path)}
               onContextMenu={e => handleFileContextMenu(e, item)}
-              title={`${item.path}（右键管理 / 拖入文件以移动）`}
+              title={t("dock.folderHint", { path: item.path })}
             >
               {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               <Folder size={13} color="var(--text-3)" />
@@ -280,7 +283,7 @@ export const LeftResourceDock: React.FC = () => {
           }}
           onClick={() => openFile(item.path)}
           onContextMenu={e => handleFileContextMenu(e, item)}
-          title={`${item.path}（右键重命名/复制/删除）`}
+          title={t("dock.fileHint", { path: item.path })}
         >
           <FileCode2 size={13} color={isActive ? "var(--accent-lime)" : "var(--text-3)"} />
           <span className="v2-tree-label">{item.name}</span>
@@ -297,13 +300,13 @@ export const LeftResourceDock: React.FC = () => {
           className={`v2-dock-tab ${leftTab === "files" ? "active" : ""}`}
           onClick={() => setLeftTab("files")}
         >
-          工程文件
+          {t("dock.tabFiles")}
         </button>
         <button
           className={`v2-dock-tab ${leftTab === "nodes" ? "active" : ""}`}
           onClick={() => setLeftTab("nodes")}
         >
-          节点库
+          {t("dock.tabNodes")}
         </button>
       </div>
 
@@ -313,38 +316,38 @@ export const LeftResourceDock: React.FC = () => {
           <div className="v2-dock-toolbar" style={{ position: "relative" }}>
             <input
               className="v2-input"
-              placeholder="搜索工程..."
+              placeholder={t("dock.searchProjects")}
               value={fileFilter}
               onChange={e => setFileFilter(e.target.value)}
             />
             <button
               className="v2-btn icon sm lime"
-              title="新建特效或从模板创建"
+              title={t("dock.newEffectHint")}
               onClick={() => setNewMenuOpen(o => !o)}
             >
               <Plus size={13} />
             </button>
-            <button className="v2-btn icon sm" title="新建文件夹" onClick={() => createFolder("")}>
+            <button className="v2-btn icon sm" title={t("dock.newFolderHint")} onClick={() => createFolder("")}>
               <FolderPlus size={13} />
             </button>
-            <button className="v2-btn icon sm" title="刷新工程树" onClick={() => refreshTree()}>
+            <button className="v2-btn icon sm" title={t("dock.refreshHint")} onClick={() => refreshTree()}>
               <RefreshCw size={12} />
             </button>
 
             {newMenuOpen && (
               <div className="v2-pop-menu" style={{ right: 8, width: 210, maxHeight: 360, overflowY: "auto" }}>
-                <div style={{ fontSize: 10.5, color: "var(--text-3)", padding: "4px 8px" }}>快速新建</div>
+                <div style={{ fontSize: 10.5, color: "var(--text-3)", padding: "4px 8px" }}>{t("dock.quickCreate")}</div>
                 {(workspaceMode === "3d"
                   ? [
-                      { preset: "mc3d_slash", label: "3D MC 斩击" },
-                      { preset: "mc3d_beam", label: "3D MC 光束" }
+                      { preset: "mc3d_slash", label: t("dock.preset3dSlash") },
+                      { preset: "mc3d_beam", label: t("dock.preset3dBeam") }
                     ]
                   : [
-                      { preset: "curve", label: "条带斩击" },
-                      { preset: "body", label: "爆发主体" },
-                      { preset: "projectile", label: "弹道飞行" },
-                      { preset: "emitter", label: "循环状态" },
-                      { preset: "blank", label: "空白画布" }
+                      { preset: "curve", label: t("dock.presetCurve") },
+                      { preset: "body", label: t("dock.presetBody") },
+                      { preset: "projectile", label: t("dock.presetProjectile") },
+                      { preset: "emitter", label: t("dock.presetEmitter") },
+                      { preset: "blank", label: t("dock.presetBlank") }
                     ]
                 ).map(opt => (
                   <button
@@ -362,22 +365,22 @@ export const LeftResourceDock: React.FC = () => {
                 {modeTemplates.length > 0 && (
                   <>
                     <div className="v2-pop-sep" />
-                    <div style={{ fontSize: 10.5, color: "var(--text-3)", padding: "4px 8px" }}>从内置模板新建</div>
-                    {modeTemplates.slice(0, 12).map(t => (
+                    <div style={{ fontSize: 10.5, color: "var(--text-3)", padding: "4px 8px" }}>{t("dock.fromTemplates")}</div>
+                    {modeTemplates.slice(0, 12).map(tpl => (
                       <button
-                        key={t.id}
+                        key={tpl.id}
                         className="v2-pop-item"
                         onClick={async () => {
                           setNewMenuOpen(false);
-                          const copy = structuredClone(t.data);
+                          const copy = structuredClone(tpl.data);
                           copy.id = `tpl_${Date.now().toString(36)}`;
-                          const rel = `${(copy.name || t.id).replace(/[\\/:*?"<>|]/g, "_")}.vfx.json`;
+                          const rel = `${(copy.name || tpl.id).replace(/[\\/:*?"<>|]/g, "_")}.vfx.json`;
                           await getHostBridge().writeFile(rel, copy);
                           await refreshTree();
                           await openFile(rel);
                         }}
                       >
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{t.name}</span>
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{tpl.name}</span>
                       </button>
                     ))}
                   </>
@@ -407,7 +410,7 @@ export const LeftResourceDock: React.FC = () => {
             {renderTreeNodes(entries)}
             {entries.length === 0 && (
               <div style={{ padding: 14, color: "var(--text-3)", fontSize: 11.5 }}>
-                暂无工程，点击右上角 + 创建或右键新建特效。
+                {t("dock.emptyProjects")}
               </div>
             )}
           </div>
@@ -420,7 +423,7 @@ export const LeftResourceDock: React.FC = () => {
           <div className="v2-dock-toolbar">
             <input
               className="v2-input"
-              placeholder="搜索节点 / 特性 / 元素 / 色板..."
+              placeholder={t("dock.searchNodes")}
               value={nodeFilter}
               onChange={e => setNodeFilter(e.target.value)}
             />
@@ -434,9 +437,9 @@ export const LeftResourceDock: React.FC = () => {
                   <Layers size={14} />
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: 12 }}>形态对象</div>
+                  <div style={{ fontWeight: 600, fontSize: 12 }}>{t("dock.groupShapes")}</div>
                   <div style={{ fontSize: 10, color: "var(--text-3)" }}>
-                    {PARAMETRIC_SHAPES.length + bodies.length + filteredShapes.length} 项 · 拖入或双击添加
+                    {t("dock.groupShapesCount", { count: parametricShapes.length + bodies.length + filteredShapes.length })}
                   </div>
                 </div>
                 {openGroups.shapes ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -450,10 +453,10 @@ export const LeftResourceDock: React.FC = () => {
                     onClick={() => setSketchModalOpts({ mode: "create" })}
                   >
                     <Brush size={12} />
-                    <span>+ 自定义形态（多曲线画板）</span>
+                    <span>{t("dock.customShapeBtn")}</span>
                   </button>
 
-                  {PARAMETRIC_SHAPES.filter(p => matchesFilter(`${p.name} ${p.desc}`)).map(item => (
+                  {parametricShapes.filter(p => matchesFilter(`${p.name} ${p.desc}`)).map(item => (
                     <div
                       key={item.kind}
                       className="v2-lib-card"
@@ -466,7 +469,7 @@ export const LeftResourceDock: React.FC = () => {
                         <button
                           className="v2-btn icon sm"
                           style={{ width: 20, height: 20 }}
-                          title="添加到画布"
+                          title={t("dock.addToCanvas")}
                           onClick={() => quickSpawn(item.kind, item.assetId)}
                         >
                           <Plus size={11} />
@@ -492,7 +495,7 @@ export const LeftResourceDock: React.FC = () => {
                           <button
                             className="v2-btn icon sm"
                             style={{ width: 20, height: 20 }}
-                            title="添加到画布"
+                            title={t("dock.addToCanvas")}
                             onClick={() => quickSpawn("custom_shape", sh.id)}
                           >
                             <Plus size={11} />
@@ -500,9 +503,9 @@ export const LeftResourceDock: React.FC = () => {
                           <button
                             className="v2-btn icon sm danger"
                             style={{ width: 20, height: 20 }}
-                            title="删除自定义形态"
+                            title={t("dock.deleteCustomShape")}
                             onClick={() => {
-                              if (window.confirm(`删除自定义形态「${sh.name}」？`)) deleteCustomShape(sh.id);
+                              if (window.confirm(t("dock.confirmDeleteShape", { name: sh.name }))) deleteCustomShape(sh.id);
                             }}
                           >
                             <Trash2 size={10} />
@@ -510,7 +513,7 @@ export const LeftResourceDock: React.FC = () => {
                         </div>
                       </div>
                       <span style={{ fontSize: 10, color: "var(--accent-lime)" }}>
-                        自定义曲线 · {(sh.curves || []).length} 条路径
+                        {t("dock.customCurvesInfo", { count: (sh.curves || []).length })}
                       </span>
                     </div>
                   ))}
@@ -532,7 +535,7 @@ export const LeftResourceDock: React.FC = () => {
                             <button
                               className="v2-btn icon sm"
                               style={{ width: 20, height: 20 }}
-                              title="存为参考卡"
+                              title={t("canvas.saveAsCard")}
                               onClick={async e => {
                                 e.stopPropagation();
                                 const code = await getHostBridge().fetchGeneratedSource?.("body", b.id).catch(() => "");
@@ -549,7 +552,7 @@ export const LeftResourceDock: React.FC = () => {
                           <button
                             className="v2-btn icon sm"
                             style={{ width: 20, height: 20 }}
-                            title="添加到画布"
+                            title={t("dock.addToCanvas")}
                             onClick={() => quickSpawn("body", b.id)}
                           >
                             <Plus size={11} />
@@ -557,10 +560,10 @@ export const LeftResourceDock: React.FC = () => {
                           <button
                             className="v2-btn icon sm"
                             style={{ width: 20, height: 20 }}
-                            title={b.aiGenerated ? "删除 AI 资产" : "从节点库隐藏"}
+                            title={b.aiGenerated ? t("dock.deleteAiAsset") : t("dock.hideFromLibrary")}
                             onClick={() => {
                               if (b.aiGenerated) {
-                                if (window.confirm(`删除 AI 主体「${b.name}」？`)) deleteGeneratedAsset("body", b.id);
+                                if (window.confirm(t("dock.confirmDeleteBody", { name: b.name }))) deleteGeneratedAsset("body", b.id);
                               } else {
                                 hideCatalogNode(`body:${b.id}`);
                               }
@@ -571,7 +574,7 @@ export const LeftResourceDock: React.FC = () => {
                         </div>
                       </div>
                       <span style={{ fontSize: 10.5, color: b.aiGenerated ? "var(--accent-lime)" : "var(--text-3)" }}>
-                        {b.aiGenerated ? "AI 生成主体" : b.description || b.id}
+                        {b.aiGenerated ? t("dock.aiBodyBadge") : b.description || b.id}
                       </span>
                     </div>
                   ))}
@@ -586,8 +589,8 @@ export const LeftResourceDock: React.FC = () => {
                   <Sparkles size={14} />
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: 12 }}>动态修饰（特性）</div>
-                  <div style={{ fontSize: 10, color: "var(--text-3)" }}>{traits.length} 项 · 连线到主体生效</div>
+                  <div style={{ fontWeight: 600, fontSize: 12 }}>{t("dock.groupTraits")}</div>
+                  <div style={{ fontSize: 10, color: "var(--text-3)" }}>{t("dock.groupTraitsCount", { count: traits.length })}</div>
                 </div>
                 {openGroups.traits ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               </button>
@@ -602,30 +605,30 @@ export const LeftResourceDock: React.FC = () => {
                     }
                   >
                     <Sparkles size={11} color="var(--port-trait)" />
-                    <span>+ AI 新建特性修饰</span>
+                    <span>{t("dock.newTraitBtn")}</span>
                   </button>
-                  {traits.map((t: any) => (
+                  {traits.map((tr: any) => (
                     <div
-                      key={t.id}
+                      key={tr.id}
                       className="v2-lib-card"
                       draggable
-                      onDragStart={e => startAssetDrag(e, "trait", t.id)}
-                      onDoubleClick={() => quickSpawn("trait", t.id)}
+                      onDragStart={e => startAssetDrag(e, "trait", tr.id)}
+                      onDoubleClick={() => quickSpawn("trait", tr.id)}
                     >
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
                         <span style={{ fontWeight: 600, fontSize: 11.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {t.name}
+                          {tr.name}
                         </span>
                         <div style={{ display: "flex", gap: 3, flexShrink: 0 }}>
-                          {t.aiGenerated && (
+                          {tr.aiGenerated && (
                             <button
                               className="v2-btn icon sm"
                               style={{ width: 20, height: 20 }}
-                              title="AI 编辑此特性"
+                              title={t("dock.aiEditTraitTitle")}
                               onClick={() =>
                                 window.dispatchEvent(
                                   new CustomEvent("vfx-open-composer", {
-                                    detail: { createMode: "trait", editAsset: { kind: "trait", id: t.id }, label: t.name }
+                                    detail: { createMode: "trait", editAsset: { kind: "trait", id: tr.id }, label: tr.name }
                                   })
                                 )
                               }
@@ -636,20 +639,20 @@ export const LeftResourceDock: React.FC = () => {
                           <button
                             className="v2-btn icon sm"
                             style={{ width: 20, height: 20 }}
-                            title="添加到画布"
-                            onClick={() => quickSpawn("trait", t.id)}
+                            title={t("dock.addToCanvas")}
+                            onClick={() => quickSpawn("trait", tr.id)}
                           >
                             <Plus size={11} />
                           </button>
                           <button
                             className="v2-btn icon sm"
                             style={{ width: 20, height: 20 }}
-                            title={t.aiGenerated ? "删除 AI 特性" : "隐藏"}
+                            title={tr.aiGenerated ? t("dock.deleteAiTrait") : t("dock.hideGeneric")}
                             onClick={() => {
-                              if (t.aiGenerated) {
-                                if (window.confirm(`删除 AI 特性「${t.name}」？`)) deleteGeneratedAsset("trait", t.id);
+                              if (tr.aiGenerated) {
+                                if (window.confirm(t("dock.confirmDeleteTrait", { name: tr.name }))) deleteGeneratedAsset("trait", tr.id);
                               } else {
-                                hideCatalogNode(`trait:${t.id}`);
+                                hideCatalogNode(`trait:${tr.id}`);
                               }
                             }}
                           >
@@ -657,8 +660,8 @@ export const LeftResourceDock: React.FC = () => {
                           </button>
                         </div>
                       </div>
-                      <span style={{ fontSize: 10.5, color: t.aiGenerated ? "var(--port-trait)" : "var(--text-3)" }}>
-                        {t.aiGenerated ? "AI 特性" : t.description || `阶段: ${t.stage || "post"}`}
+                      <span style={{ fontSize: 10.5, color: tr.aiGenerated ? "var(--port-trait)" : "var(--text-3)" }}>
+                        {tr.aiGenerated ? t("dock.aiTraitBadge") : tr.description || t("thumb.stage", { stage: tr.stage || "post" })}
                       </span>
                     </div>
                   ))}
@@ -673,8 +676,8 @@ export const LeftResourceDock: React.FC = () => {
                   <Zap size={14} />
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: 12 }}>元素粒子</div>
-                  <div style={{ fontSize: 10, color: "var(--text-3)" }}>{elements.length} 项 · 粒子与声学材质</div>
+                  <div style={{ fontWeight: 600, fontSize: 12 }}>{t("dock.groupElements")}</div>
+                  <div style={{ fontSize: 10, color: "var(--text-3)" }}>{t("dock.groupElementsCount", { count: elements.length })}</div>
                 </div>
                 {openGroups.elements ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               </button>
@@ -689,7 +692,7 @@ export const LeftResourceDock: React.FC = () => {
                     }
                   >
                     <Zap size={11} color="var(--port-element)" />
-                    <span>+ AI 新建元素</span>
+                    <span>{t("dock.newElementBtn")}</span>
                   </button>
                   {elements.map((el: any) => (
                     <div
@@ -706,7 +709,7 @@ export const LeftResourceDock: React.FC = () => {
                             <button
                               className="v2-btn icon sm"
                               style={{ width: 20, height: 20 }}
-                              title="AI 编辑此元素"
+                              title={t("dock.aiEditElementTitle")}
                               onClick={() =>
                                 window.dispatchEvent(
                                   new CustomEvent("vfx-open-composer", {
@@ -721,7 +724,7 @@ export const LeftResourceDock: React.FC = () => {
                           <button
                             className="v2-btn icon sm"
                             style={{ width: 20, height: 20 }}
-                            title="添加到画布"
+                            title={t("dock.addToCanvas")}
                             onClick={() => quickSpawn("element", el.id)}
                           >
                             <Plus size={11} />
@@ -729,10 +732,10 @@ export const LeftResourceDock: React.FC = () => {
                           <button
                             className="v2-btn icon sm"
                             style={{ width: 20, height: 20 }}
-                            title={el.aiGenerated ? "删除 AI 元素" : "隐藏"}
+                            title={el.aiGenerated ? t("dock.deleteAiElement") : t("dock.hideGeneric")}
                             onClick={() => {
                               if (el.aiGenerated) {
-                                if (window.confirm(`删除 AI 元素「${el.name}」？`)) deleteGeneratedAsset("element", el.id);
+                                if (window.confirm(t("dock.confirmDeleteElement", { name: el.name }))) deleteGeneratedAsset("element", el.id);
                               } else {
                                 hideCatalogNode(`element:${el.id}`);
                               }
@@ -743,7 +746,7 @@ export const LeftResourceDock: React.FC = () => {
                         </div>
                       </div>
                       <div style={{ fontSize: 10, color: "var(--text-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {el.description || `无色微粒 · 声学: ${el.audioKit || el.id}`}
+                        {el.description || t("dock.elementFallback", { kit: el.audioKit || el.id })}
                       </div>
                     </div>
                   ))}
@@ -758,8 +761,8 @@ export const LeftResourceDock: React.FC = () => {
                   <Palette size={14} />
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: 12 }}>7 阶色板</div>
-                  <div style={{ fontSize: 10, color: "var(--text-3)" }}>{palettes.length} 项 · 白模无损换色</div>
+                  <div style={{ fontWeight: 600, fontSize: 12 }}>{t("dock.groupPalettes")}</div>
+                  <div style={{ fontSize: 10, color: "var(--text-3)" }}>{t("dock.groupPalettesCount", { count: palettes.length })}</div>
                 </div>
                 {openGroups.palettes ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               </button>
@@ -772,7 +775,7 @@ export const LeftResourceDock: React.FC = () => {
                     onClick={() => setPaletteModalOpen(true)}
                   >
                     <Palette size={11} color="var(--port-palette)" />
-                    <span>+ 新建 7 阶色板</span>
+                    <span>{t("dock.newPaletteBtn")}</span>
                   </button>
                   {palettes.map((p: any) => (
                     <div
@@ -788,7 +791,7 @@ export const LeftResourceDock: React.FC = () => {
                           <button
                             className="v2-btn icon sm"
                             style={{ width: 20, height: 20 }}
-                            title="添加到画布"
+                            title={t("dock.addToCanvas")}
                             onClick={() => quickSpawn("palette", p.id)}
                           >
                             <Plus size={11} />
@@ -796,10 +799,10 @@ export const LeftResourceDock: React.FC = () => {
                           <button
                             className="v2-btn icon sm"
                             style={{ width: 20, height: 20 }}
-                            title={p.custom ? "删除自定义色板" : "隐藏"}
+                            title={p.custom ? t("dock.deleteCustomPalette") : t("dock.hideGeneric")}
                             onClick={() => {
                               if (p.custom) {
-                                if (window.confirm(`删除自定义色板「${p.name}」？`)) deleteCustomPalette(p.id);
+                                if (window.confirm(t("dock.confirmDeletePalette", { name: p.name }))) deleteCustomPalette(p.id);
                               } else {
                                 hideCatalogNode(`palette:${p.id}`);
                               }
@@ -829,8 +832,8 @@ export const LeftResourceDock: React.FC = () => {
                   <Wand2 size={14} />
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: 12 }}>条带笔触纹理</div>
-                  <div style={{ fontSize: 10, color: "var(--text-3)" }}>{textures.length} 项</div>
+                  <div style={{ fontWeight: 600, fontSize: 12 }}>{t("dock.groupTextures")}</div>
+                  <div style={{ fontSize: 10, color: "var(--text-3)" }}>{t("dock.countItems", { count: textures.length })}</div>
                 </div>
                 {openGroups.textures ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               </button>
@@ -868,8 +871,8 @@ export const LeftResourceDock: React.FC = () => {
                     <Box size={14} />
                   </span>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 600, fontSize: 12 }}>MC 3D 着色与后处理</div>
-                    <div style={{ fontSize: 10, color: "var(--text-3)" }}>{mcShaders.length + mcPostfx.length} 项</div>
+                    <div style={{ fontWeight: 600, fontSize: 12 }}>{t("dock.groupMc3d")}</div>
+                    <div style={{ fontSize: 10, color: "var(--text-3)" }}>{t("dock.countItems", { count: mcShaders.length + mcPostfx.length })}</div>
                   </div>
                   {openGroups.mc3d ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                 </button>
@@ -906,7 +909,7 @@ export const LeftResourceDock: React.FC = () => {
               <div style={{ padding: 10 }}>
                 <button className="v2-btn sm" style={{ width: "100%" }} onClick={() => restoreCatalogNodes()}>
                   <RotateCcw size={11} />
-                  <span>恢复已隐藏节点 ({hiddenNodes.length})</span>
+                  <span>{t("dock.restoreHidden", { count: hiddenNodes.length })}</span>
                 </button>
               </div>
             )}
@@ -928,11 +931,11 @@ export const LeftResourceDock: React.FC = () => {
                 className="v2-pop-item"
                 onClick={() => {
                   setCtxMenu(null);
-                  createNewEffect("blank", "", "空白特效");
+                  createNewEffect("blank", "", t("store.blankEffect"));
                 }}
               >
                 <Plus size={12} />
-                <span>新建空白特效</span>
+                <span>{t("dock.ctxNewBlank")}</span>
               </button>
               <button
                 className="v2-pop-item"
@@ -942,7 +945,7 @@ export const LeftResourceDock: React.FC = () => {
                 }}
               >
                 <FolderPlus size={12} />
-                <span>新建文件夹</span>
+                <span>{t("dock.ctxNewFolder")}</span>
               </button>
               <div className="v2-pop-sep" />
               <button
@@ -953,7 +956,7 @@ export const LeftResourceDock: React.FC = () => {
                 }}
               >
                 <RefreshCw size={12} />
-                <span>刷新列表</span>
+                <span>{t("dock.ctxRefresh")}</span>
               </button>
             </>
           )}
@@ -965,11 +968,11 @@ export const LeftResourceDock: React.FC = () => {
                 onClick={() => {
                   const p = ctxMenu.target!.path;
                   setCtxMenu(null);
-                  createNewEffect("blank", p, "新建特效");
+                  createNewEffect("blank", p, t("store.newEffect"));
                 }}
               >
                 <Plus size={12} />
-                <span>在此新建特效</span>
+                <span>{t("dock.ctxNewEffectHere")}</span>
               </button>
               <button
                 className="v2-pop-item"
@@ -980,16 +983,16 @@ export const LeftResourceDock: React.FC = () => {
                 }}
               >
                 <FolderPlus size={12} />
-                <span>在此新建子文件夹</span>
+                <span>{t("dock.ctxNewSubfolder")}</span>
               </button>
               <div className="v2-pop-sep" />
               <button className="v2-pop-item" onClick={() => handleRenameEntry(ctxMenu.target!)}>
                 <Pencil size={12} />
-                <span>重命名文件夹</span>
+                <span>{t("dock.ctxRenameFolder")}</span>
               </button>
               <button className="v2-pop-item danger" onClick={() => handleDeleteEntry(ctxMenu.target!)}>
                 <Trash2 size={12} />
-                <span>删除文件夹</span>
+                <span>{t("dock.ctxDeleteFolder")}</span>
               </button>
             </>
           )}
@@ -1005,11 +1008,11 @@ export const LeftResourceDock: React.FC = () => {
                 }}
               >
                 <FileCode2 size={12} />
-                <span>打开工程</span>
+                <span>{t("dock.ctxOpenProject")}</span>
               </button>
               <button className="v2-pop-item" onClick={() => handleRenameEntry(ctxMenu.target!)}>
                 <Pencil size={12} />
-                <span>重命名</span>
+                <span>{t("common.rename")}</span>
               </button>
               <button
                 className="v2-pop-item"
@@ -1020,7 +1023,7 @@ export const LeftResourceDock: React.FC = () => {
                 }}
               >
                 <Copy size={12} />
-                <span>复制副本</span>
+                <span>{t("dock.ctxDuplicate")}</span>
               </button>
               <button
                 className="v2-pop-item"
@@ -1028,16 +1031,16 @@ export const LeftResourceDock: React.FC = () => {
                   const p = ctxMenu.target!.path;
                   setCtxMenu(null);
                   navigator.clipboard?.writeText(p).catch(() => {});
-                  showToast(`已复制路径：${p}`);
+                  showToast(t("dock.toastCopiedPath", { path: p }));
                 }}
               >
                 <Copy size={12} />
-                <span>复制路径</span>
+                <span>{t("dock.ctxCopyPath")}</span>
               </button>
               <div className="v2-pop-sep" />
               <button className="v2-pop-item danger" onClick={() => handleDeleteEntry(ctxMenu.target!)}>
                 <Trash2 size={12} />
-                <span>删除</span>
+                <span>{t("common.delete")}</span>
               </button>
             </>
           )}

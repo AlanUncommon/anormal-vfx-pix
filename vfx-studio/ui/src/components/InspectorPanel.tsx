@@ -20,10 +20,11 @@ import {
   Volume2,
   Zap
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { DEFAULT_TRANSFORM, normalizeTransform } from "@sdk/core/transform.js";
 import { MATERIALS } from "@sdk/audio/clip-audio.js";
 import { PHYSICAL_RECIPES, previewSingleRecipeWav } from "@sdk/audio/recipe-forge.js";
-import { AUDIO_RECIPE_LABELS_ZH } from "@ui/config/studio-modules";
+import { getAudioRecipeLabel } from "@ui/config/studio-modules";
 import { playStereoBuffer, unlockAudioContext } from "@ui/utils/audio-player";
 import { getHostBridge } from "@ui/bridge/index";
 import { findNodeOrChild, useStudioStore } from "@ui/store/studio-store";
@@ -70,6 +71,7 @@ const Accordion: React.FC<{
 };
 
 export const InspectorPanel: React.FC = () => {
+  const { t } = useTranslation();
   const tabs = useStudioStore(s => s.tabs);
   const activePath = useStudioStore(s => s.activePath);
   const selectedNodeIds = useStudioStore(s => s.selectedNodeIds);
@@ -86,7 +88,7 @@ export const InspectorPanel: React.FC = () => {
   const setSketchModalOpts = useStudioStore(s => s.setSketchModalOpts);
   const showToast = useStudioStore(s => s.showToast);
 
-  const activeTab = tabs.find(t => t.path === activePath) || null;
+  const activeTab = tabs.find(tab => tab.path === activePath) || null;
   const topNode = activeTab?.file.graph.nodes.find(n => n.id === selectedNodeIds[0]) || null;
   const activeChild: VfxNode | null =
     topNode?.type === "composite" && activeCompositeChildId
@@ -100,10 +102,10 @@ export const InspectorPanel: React.FC = () => {
       <div className="v2-inspector" style={{ padding: 14, color: "var(--text-3)" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6, color: "var(--text-2)", fontWeight: 600 }}>
           <Sliders size={13} />
-          <span>属性</span>
+          <span>{t("inspector.title")}</span>
         </div>
         <p style={{ fontSize: 11.5 }}>
-          点击画布中的任意节点，即可调整外观、参数、层级顺序、拖拽舞台绿框缩放旋转，或悬停节点右侧 `+` 拖线组合。
+          {t("inspector.emptyHint")}
         </p>
       </div>
     );
@@ -181,13 +183,15 @@ export const InspectorPanel: React.FC = () => {
     try {
       const res = await getHostBridge().revertGeneratedAsset(node.type, node.data.assetId);
       if (!res?.ok) {
-        showToast(res?.error || "没有可恢复的历史版本");
+        console.warn("[inspector] revert rejected", res?.error);
+        showToast(t("inspector.toastNoHistory"));
         return;
       }
       await reloadGeneratedManifest();
-      showToast(`已撤销上次 AI 修改：${node.data?.name || node.data.assetId}`);
+      showToast(t("inspector.toastReverted", { name: node.data?.name || node.data.assetId }));
     } catch (err: any) {
-      showToast(`撤销失败：${err.message}`);
+      console.error("[inspector] revert failed", err);
+      showToast(t("inspector.toastRevertFailed"));
     }
   };
 
@@ -200,7 +204,7 @@ export const InspectorPanel: React.FC = () => {
       new CustomEvent("vfx-open-card-modal", {
         detail: {
           mode: "save",
-          presetName: node.data?.name || assetDef?.name || "自定义参考卡",
+          presetName: node.data?.name || assetDef?.name || t("canvas.customCardPreset"),
           sourceCode
         }
       })
@@ -231,11 +235,11 @@ export const InspectorPanel: React.FC = () => {
           }}
         >
           <span style={{ fontSize: 11, color: "var(--accent-lime)", fontWeight: 600 }}>
-            复合内部部件 · {topNode.data?.name || "复合节点"}
+            {t("inspector.childBreadcrumb", { name: topNode.data?.name || t("canvas.compositeFallback") })}
           </span>
           <button className="v2-btn sm" style={{ height: 22 }} onClick={() => setActiveCompositeChildId(null)}>
             <ArrowLeft size={11} />
-            <span>返回整体</span>
+            <span>{t("inspector.backToWhole")}</span>
           </button>
         </div>
       )}
@@ -258,10 +262,10 @@ export const InspectorPanel: React.FC = () => {
               })
             }
           >
-            {node.bypass ? "已隐藏" : "显示中"}
+            {node.bypass ? t("inspector.hidden") : t("inspector.visible")}
           </button>
           {!activeChild && (
-            <button className="v2-btn icon sm danger" title="删除此节点" onClick={removeSelectedNodes}>
+            <button className="v2-btn icon sm danger" title={t("inspector.deleteNodeHint")} onClick={removeSelectedNodes}>
               <Trash2 size={12} />
             </button>
           )}
@@ -273,28 +277,32 @@ export const InspectorPanel: React.FC = () => {
             <div style={{ display: "flex", gap: 6 }}>
               <button className="v2-btn sm lime" style={{ flex: 1 }} onClick={triggerSaveAsCard}>
                 <BookmarkPlus size={12} />
-                <span>存为参考卡</span>
+                <span>{t("canvas.saveAsCard")}</span>
               </button>
               <button className="v2-btn sm" style={{ flex: 1 }} onClick={() => splitCompositeNode(node.id)}>
                 <Ungroup size={12} />
-                <span>拆分为独立节点</span>
+                <span>{t("canvas.splitNodes")}</span>
               </button>
             </div>
 
             {node.data?.contract && (
               <div className="v2-contract-summary">
                 <div style={{ fontWeight: 600, color: "var(--accent-lime)", fontSize: 10.5 }}>
-                  时空有序契约 · {node.data.contract.totalFrames || 24}帧 / {node.data.contract.fps || 24}fps
+                  {t("inspector.contractTitle", { frames: node.data.contract.totalFrames || 24, fps: node.data.contract.fps || 24 })}
                 </div>
                 <div className="mono" style={{ fontSize: 10, color: "var(--text-3)" }}>
-                  节拍: 蓄f{node.data.contract.beats?.anticipationFrame ?? 2} → 爆f{node.data.contract.beats?.impactFrame ?? 8} → 散f{node.data.contract.beats?.dissipateFrame ?? 22}
-                  {" · "}落点 [{(node.data.contract.anchors?.impactPoint || [64, 72]).join(",")}]
+                  {t("inspector.contractBeatsLine", {
+                    anticipation: node.data.contract.beats?.anticipationFrame ?? 2,
+                    impact: node.data.contract.beats?.impactFrame ?? 8,
+                    dissipate: node.data.contract.beats?.dissipateFrame ?? 22,
+                    point: (node.data.contract.anchors?.impactPoint || [64, 72]).join(",")
+                  })}
                 </div>
               </div>
             )}
 
             <div className="v2-field">
-              <label>内部子部件（按 Z 层级由底到顶 · 点击编辑）</label>
+              <label>{t("inspector.childrenLabel")}</label>
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 {sortedCompChildren.map((ch: VfxNode, idx: number) => {
                   const chDef = ch.data?.assetId ? registry?.get(ch.type, ch.data.assetId) : null;
@@ -309,7 +317,7 @@ export const InspectorPanel: React.FC = () => {
                         type="button"
                         className="v2-child-z-main"
                         onClick={() => setActiveCompositeChildId(ch.id)}
-                        title="点击单独编辑位置、帧窗或 AI 局部修改"
+                        title={t("inspector.childEditHint")}
                       >
                         <Layers size={11} color="var(--accent-lime)" style={{ flexShrink: 0 }} />
                         <span className="mono v2-z-badge">Z{zVal}</span>
@@ -327,7 +335,7 @@ export const InspectorPanel: React.FC = () => {
                         className="v2-btn icon sm"
                         style={{ width: 20, height: 22 }}
                         disabled={idx === 0}
-                        title="下移到更底层（Z 减小）"
+                        title={t("inspector.moveDownHint")}
                         onClick={() => reorderCompositeChildZ(node.id, ch.id, -1)}
                       >
                         <ArrowDown size={10} />
@@ -337,7 +345,7 @@ export const InspectorPanel: React.FC = () => {
                         className="v2-btn icon sm"
                         style={{ width: 20, height: 22 }}
                         disabled={idx === sortedCompChildren.length - 1}
-                        title="上移到更顶层（Z 增大）"
+                        title={t("inspector.moveUpHint")}
                         onClick={() => reorderCompositeChildZ(node.id, ch.id, 1)}
                       >
                         <ArrowUp size={10} />
@@ -354,7 +362,7 @@ export const InspectorPanel: React.FC = () => {
         {node.type === "body" && (
           <>
             <div className="v2-field">
-              <label>特效主体</label>
+              <label>{t("inspector.bodyLabel")}</label>
               <select
                 className="v2-select"
                 value={node.data?.assetId || "hit_burst"}
@@ -370,26 +378,26 @@ export const InspectorPanel: React.FC = () => {
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
               <button className="v2-btn sm lime" style={{ flex: 1 }} onClick={() => triggerAiEdit("body")}>
                 <Sparkles size={12} />
-                <span>AI 修改</span>
+                <span>{t("inspector.aiEdit")}</span>
               </button>
               {assetDef?.hasBackup && (
-                <button className="v2-btn sm" onClick={handleRevertAiAsset} title="恢复上次 AI 修改前的源码版本">
+                <button className="v2-btn sm" onClick={handleRevertAiAsset} title={t("inspector.revertTitle")}>
                   <Undo2 size={12} />
-                  <span>撤销修改</span>
+                  <span>{t("inspector.revertBtn")}</span>
                 </button>
               )}
-              <button className="v2-btn sm" onClick={triggerSaveAsCard} title="保存到参考卡画廊复用">
+              <button className="v2-btn sm" onClick={triggerSaveAsCard} title={t("inspector.saveCardTitle")}>
                 <BookmarkPlus size={12} />
-                <span>存参考卡</span>
+                <span>{t("inspector.saveCardBtn")}</span>
               </button>
-              <button className="v2-btn sm" onClick={() => setSketchModalOpts({ boundNodeId: node.id })} title="手绘多曲线草图或 AI 沿曲线生成">
+              <button className="v2-btn sm" onClick={() => setSketchModalOpts({ boundNodeId: node.id })} title={t("inspector.sketchTitle")}>
                 <Brush size={12} />
-                <span>画板</span>
+                <span>{t("inspector.sketchBtn")}</span>
               </button>
               {assetDef?.aiGenerated && !activeChild && (
-                <button className="v2-btn sm" onClick={triggerSplitPart} title="拆分为独立可控子部件">
+                <button className="v2-btn sm" onClick={triggerSplitPart} title={t("inspector.splitTitle")}>
                   <Scissors size={12} />
-                  <span>拆件</span>
+                  <span>{t("inspector.splitBtn")}</span>
                 </button>
               )}
             </div>
@@ -398,7 +406,7 @@ export const InspectorPanel: React.FC = () => {
             {activeChild && (
               <div className="v2-grid-2" style={{ marginTop: 2 }}>
                 <div className="v2-field">
-                  <label>渲染层级 Z</label>
+                  <label>{t("inspector.zOrderLabel")}</label>
                   <input
                     type="number"
                     className="v2-input mono"
@@ -407,13 +415,13 @@ export const InspectorPanel: React.FC = () => {
                   />
                 </div>
                 <div className="v2-field">
-                  <label>帧窗同步</label>
+                  <label>{t("inspector.frameSyncLabel")}</label>
                   <button
                     type="button"
                     className={`v2-btn sm ${node.data?.fitToWindow ? "active" : ""}`}
                     onClick={() => setNodeData({ fitToWindow: !node.data?.fitToWindow })}
                   >
-                    {node.data?.fitToWindow ? "按契约帧窗锁定" : "跟随脚本时长"}
+                    {node.data?.fitToWindow ? t("inspector.fitLocked") : t("inspector.fitFollow")}
                   </button>
                 </div>
               </div>
@@ -426,11 +434,11 @@ export const InspectorPanel: React.FC = () => {
           <div style={{ display: "flex", gap: 6 }}>
             <button className="v2-btn sm lime" style={{ flex: 1 }} onClick={() => setCurveModalNodeId(node.id)}>
               <Spline size={12} />
-              <span>编辑斩击曲线</span>
+              <span>{t("inspector.editCurve")}</span>
             </button>
             <button className="v2-btn sm" onClick={triggerSaveAsCard}>
               <BookmarkPlus size={12} />
-              <span>存卡</span>
+              <span>{t("inspector.saveCardShort")}</span>
             </button>
           </div>
         )}
@@ -439,17 +447,17 @@ export const InspectorPanel: React.FC = () => {
         {node.type === "emitter" && (
           <div className="v2-grid-2">
             <div className="v2-field">
-              <label>循环样式</label>
+              <label>{t("inspector.loopStyleLabel")}</label>
               <select className="v2-select" value={node.data?.pattern || "shield"} onChange={e => setNodeData({ pattern: e.target.value })}>
-                <option value="shield">护盾</option>
-                <option value="orbit">环绕</option>
-                <option value="rise">上升</option>
-                <option value="frost">霜晶</option>
-                <option value="heal">治愈</option>
+                <option value="shield">{t("inspector.pattern.shield")}</option>
+                <option value="orbit">{t("inspector.pattern.orbit")}</option>
+                <option value="rise">{t("inspector.pattern.rise")}</option>
+                <option value="frost">{t("inspector.pattern.frost")}</option>
+                <option value="heal">{t("inspector.pattern.heal")}</option>
               </select>
             </div>
             <div className="v2-field">
-              <label>范围半径</label>
+              <label>{t("inspector.radiusLabel")}</label>
               <input
                 type="number"
                 className="v2-input mono"
@@ -464,7 +472,7 @@ export const InspectorPanel: React.FC = () => {
         {(node.type === "palette" || node.type === "texture" || node.type === "element") && (
           <>
             <div className="v2-field">
-              <label>{node.type === "palette" ? "7 阶色板预设" : node.type === "element" ? "元素预设" : "笔触纹理"}</label>
+              <label>{node.type === "palette" ? t("inspector.palettePresetLabel") : node.type === "element" ? t("inspector.elementPresetLabel") : t("inspector.textureLabel")}</label>
               <select className="v2-select" value={node.data?.assetId || ""} onChange={e => setNodeData({ assetId: e.target.value })}>
                 {(registry?.list(node.type) || []).map((a: any) => (
                   <option key={a.id} value={a.id}>
@@ -483,13 +491,13 @@ export const InspectorPanel: React.FC = () => {
             {node.type === "element" && (
               <div className="v2-element-meta">
                 <div style={{ fontSize: 11, color: "var(--text-2)" }}>
-                  无色白模微粒物理（颜色由连入的 7 阶色板决定）
+                  {t("inspector.elementMeta")}
                 </div>
                 <div style={{ fontSize: 10.5, color: "var(--text-3)", display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <span>声学套件: {assetDef?.audioKit || node.data?.assetId}</span>
+                  <span>{t("inspector.audioKitLabel", { kit: assetDef?.audioKit || node.data?.assetId })}</span>
                   {assetDef?.motion && (
                     <span>
-                      上升 {assetDef.motion.rise ?? 0} · 抖动 {assetDef.motion.jitter ?? 0} · 破碎 {assetDef.motion.breakup ?? 0}
+                      {t("thumb.motion", { rise: assetDef.motion.rise ?? 0, jitter: assetDef.motion.jitter ?? 0, breakup: assetDef.motion.breakup ?? 0 })}
                     </span>
                   )}
                 </div>
@@ -498,17 +506,17 @@ export const InspectorPanel: React.FC = () => {
             {node.type === "palette" && (
               <button className="v2-btn sm" style={{ width: "100%" }} onClick={() => setPaletteModalOpen(true)}>
                 <Palette size={12} />
-                <span>自定义 7 阶色板</span>
+                <span>{t("inspector.customPaletteBtn")}</span>
               </button>
             )}
             {node.type === "element" && (
               <div style={{ display: "flex", gap: 6 }}>
                 <button className="v2-btn sm lime" style={{ flex: 1 }} onClick={() => triggerAiEdit("element")}>
                   <Zap size={12} />
-                  <span>AI 修改 / 定制此元素</span>
+                  <span>{t("inspector.aiEditElement")}</span>
                 </button>
                 {assetDef?.hasBackup && (
-                  <button className="v2-btn sm" onClick={handleRevertAiAsset} title="撤销上次 AI 修改">
+                  <button className="v2-btn sm" onClick={handleRevertAiAsset} title={t("inspector.revertTitleShort")}>
                     <Undo2 size={12} />
                   </button>
                 )}
@@ -521,7 +529,7 @@ export const InspectorPanel: React.FC = () => {
         {node.type === "trait" && (
           <>
             <div className="v2-field">
-              <label>预设特性选择</label>
+              <label>{t("inspector.traitPresetLabel")}</label>
               <select
                 className="v2-select"
                 value={node.data?.assetId || ""}
@@ -569,10 +577,10 @@ export const InspectorPanel: React.FC = () => {
             <div style={{ display: "flex", gap: 6 }}>
               <button className="v2-btn sm lime" style={{ flex: 1 }} onClick={() => triggerAiEdit("trait")}>
                 <Sparkles size={12} />
-                <span>AI 修改此特性</span>
+                <span>{t("inspector.aiEditTrait")}</span>
               </button>
               {assetDef?.hasBackup && (
-                <button className="v2-btn sm" onClick={handleRevertAiAsset} title="撤销上次 AI 修改">
+                <button className="v2-btn sm" onClick={handleRevertAiAsset} title={t("inspector.revertTitleShort")}>
                   <Undo2 size={12} />
                 </button>
               )}
@@ -586,7 +594,7 @@ export const InspectorPanel: React.FC = () => {
                   }}
                 >
                   <RotateCcw size={11} />
-                  <span>重置</span>
+                  <span>{t("inspector.resetBtn")}</span>
                 </button>
               )}
             </div>
@@ -596,10 +604,10 @@ export const InspectorPanel: React.FC = () => {
 
       {/* Collapsible Accordion 1: Transform */}
       {isLayer && tf && (
-        <Accordion title="位置、缩放与旋转" subtitle="可直接拖舞台绿框">
+        <Accordion title={t("inspector.transformTitle")} subtitle={t("inspector.transformSubtitle")}>
           <div className="v2-grid-2">
             <div className="v2-field">
-              <label>横向位置 X</label>
+              <label>{t("inspector.posX")}</label>
               <input
                 type="number"
                 className="v2-input mono"
@@ -608,7 +616,7 @@ export const InspectorPanel: React.FC = () => {
               />
             </div>
             <div className="v2-field">
-              <label>纵向位置 Y</label>
+              <label>{t("inspector.posY")}</label>
               <input
                 type="number"
                 className="v2-input mono"
@@ -617,7 +625,7 @@ export const InspectorPanel: React.FC = () => {
               />
             </div>
             <div className="v2-field">
-              <label>宽度缩放</label>
+              <label>{t("inspector.scaleX")}</label>
               <input
                 type="number"
                 step="0.05"
@@ -627,7 +635,7 @@ export const InspectorPanel: React.FC = () => {
               />
             </div>
             <div className="v2-field">
-              <label>高度缩放（压扁）</label>
+              <label>{t("inspector.scaleY")}</label>
               <input
                 type="number"
                 step="0.05"
@@ -637,7 +645,7 @@ export const InspectorPanel: React.FC = () => {
               />
             </div>
             <div className="v2-field">
-              <label>旋转角度</label>
+              <label>{t("inspector.rotation")}</label>
               <input
                 type="number"
                 step="1"
@@ -647,21 +655,21 @@ export const InspectorPanel: React.FC = () => {
               />
             </div>
             <div className="v2-field">
-              <label>镜像翻转</label>
+              <label>{t("inspector.mirrorLabel")}</label>
               <div style={{ display: "flex", gap: 4 }}>
                 <button
                   className={`v2-btn sm ${tf.flipX ? "active" : ""}`}
                   style={{ flex: 1 }}
                   onClick={() => updateNodeTransform(node.id, { flipX: !tf.flipX }, true)}
                 >
-                  水平
+                  {t("inspector.flipH")}
                 </button>
                 <button
                   className={`v2-btn sm ${tf.flipY ? "active" : ""}`}
                   style={{ flex: 1 }}
                   onClick={() => updateNodeTransform(node.id, { flipY: !tf.flipY }, true)}
                 >
-                  垂直
+                  {t("inspector.flipV")}
                 </button>
               </div>
             </div>
@@ -672,7 +680,7 @@ export const InspectorPanel: React.FC = () => {
             onClick={() => updateNodeTransform(node.id, { ...DEFAULT_TRANSFORM }, true)}
           >
             <RotateCcw size={11} />
-            <span>恢复默认大小与角度</span>
+            <span>{t("inspector.resetTransform")}</span>
           </button>
         </Accordion>
       )}
@@ -680,15 +688,15 @@ export const InspectorPanel: React.FC = () => {
       {/* Collapsible Accordion 2: Physical Sound Style */}
       {isLayer && node.type !== "composite" && (
         <Accordion
-          title="音效风格"
+          title={t("inspector.audioTitle")}
           subtitle={
             node.data?.audioRecipe?.recipeId
-              ? AUDIO_RECIPE_LABELS_ZH[node.data.audioRecipe.recipeId] || "自定义"
-              : "跟随默认"
+              ? getAudioRecipeLabel(node.data.audioRecipe.recipeId)
+              : t("inspector.audioFollowDefault")
           }
         >
           <div className="v2-field">
-            <label>选择物理音效预设</label>
+            <label>{t("inspector.audioPresetLabel")}</label>
             <select
               className="v2-select"
               value={node.data?.audioRecipe?.recipeId || ""}
@@ -703,19 +711,19 @@ export const InspectorPanel: React.FC = () => {
                   const audition = previewSingleRecipeWav(rid, 0.95);
                   playStereoBuffer(audition.L, audition.R, false);
                 }
-                showToast(rid ? `已切换并试听：${AUDIO_RECIPE_LABELS_ZH[rid] || rid}` : "已恢复默认音效");
+                showToast(rid ? t("inspector.toastAudioSwitched", { name: getAudioRecipeLabel(rid) }) : t("inspector.toastAudioRestored"));
               }}
             >
-              <option value="">跟随特效默认音效</option>
+              <option value="">{t("inspector.audioFollowOption")}</option>
               {Object.keys(PHYSICAL_RECIPES).map(id => (
                 <option key={id} value={id}>
-                  {AUDIO_RECIPE_LABELS_ZH[id] || id}
+                  {getAudioRecipeLabel(id)}
                 </option>
               ))}
             </select>
           </div>
           <div className="v2-field">
-            <label>或按材质微调</label>
+            <label>{t("inspector.materialLabel")}</label>
             <select
               className="v2-select"
               value={node.data?.audioRecipe?.material || ""}
@@ -726,7 +734,7 @@ export const InspectorPanel: React.FC = () => {
                 });
               }}
             >
-              <option value="">默认材质</option>
+              <option value="">{t("inspector.materialDefault")}</option>
               {Object.entries<any>(MATERIALS).map(([id, m]) => (
                 <option key={id} value={id}>
                   {m.name}
@@ -746,7 +754,7 @@ export const InspectorPanel: React.FC = () => {
               }}
             >
               <Volume2 size={12} />
-              <span>试听当前风格</span>
+              <span>{t("inspector.auditionBtn")}</span>
             </button>
             <button
               className="v2-btn sm"
@@ -762,14 +770,15 @@ export const InspectorPanel: React.FC = () => {
                     unlockAudioContext();
                     const audition = previewSingleRecipeWav(res.recipe, 1.0);
                     playStereoBuffer(audition.L, audition.R, false);
-                    showToast("已自动匹配并试听物理音效");
+                    showToast(t("inspector.toastAudioMatched"));
                   }
                 } catch (err: any) {
-                  showToast(`匹配失败: ${err.message}`);
+                  console.error("[inspector] audio match failed", err);
+                  showToast(t("inspector.toastMatchFailed"));
                 }
               }}
             >
-              <span>一键优化</span>
+              <span>{t("inspector.optimizeBtn")}</span>
             </button>
           </div>
         </Accordion>

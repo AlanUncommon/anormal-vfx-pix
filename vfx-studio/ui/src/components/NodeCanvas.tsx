@@ -19,6 +19,7 @@ import {
   X,
   Zap
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { clamp } from "@sdk/core/math.js";
 import { renderTexturePreview } from "@sdk/core/preview.js";
 import { renderSingleFramePreview } from "@sdk/core/pipeline.js";
@@ -34,14 +35,6 @@ const PORT_COLORS: Record<string, string> = {
   element: "#e09f67",
   trait: "#6ca6f8",
   shader: "#e5b567"
-};
-
-const PORT_LABELS: Record<string, string> = {
-  texture: "笔触",
-  palette: "色板",
-  element: "元素",
-  trait: "修饰",
-  shader: "MC着色"
 };
 
 const OUTPUT_NODE_TYPES = new Set(["palette", "element", "trait", "texture", "mc_shader"]);
@@ -76,6 +69,7 @@ function bezierPath(p0: { x: number; y: number }, p1: { x: number; y: number }) 
 }
 
 const NodeThumb: React.FC<{ node: VfxNode; file: any; registry: any }> = React.memo(({ node, file, registry }) => {
+  const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const asset = node.data?.assetId ? registry?.get(node.type, node.data.assetId) : null;
 
@@ -141,7 +135,7 @@ const NodeThumb: React.FC<{ node: VfxNode; file: any; registry: any }> = React.m
             <span key={idx} style={{ flex: 1, background: hex }} />
           ))}
         </div>
-        <span style={{ fontSize: 10, color: "var(--text-3)" }}>7 阶白模映射色板</span>
+        <span style={{ fontSize: 10, color: "var(--text-3)" }}>{t("thumb.palette7")}</span>
       </div>
     );
   }
@@ -149,13 +143,13 @@ const NodeThumb: React.FC<{ node: VfxNode; file: any; registry: any }> = React.m
   if (node.type === "element") {
     const motion = asset?.motion;
     const motionText = motion
-      ? `上升 ${motion.rise ?? 0} · 抖动 ${motion.jitter ?? 0} · 破碎 ${motion.breakup ?? 0}`
-      : asset?.description || "颜色由连入色板决定";
+      ? t("thumb.motion", { rise: motion.rise ?? 0, jitter: motion.jitter ?? 0, breakup: motion.breakup ?? 0 })
+      : asset?.description || t("thumb.paletteDriven");
     return (
       <div className="v2-node-thumb is-element-info">
         <div className="v2-elem-info-top">
-          <span className="v2-elem-info-label">无色物理微粒</span>
-          <span className="v2-elem-info-kit">声学: {asset?.audioKit || node.data?.assetId || "default"}</span>
+          <span className="v2-elem-info-label">{t("thumb.colorlessParticles")}</span>
+          <span className="v2-elem-info-kit">{t("thumb.audioKit")} {asset?.audioKit || node.data?.assetId || "default"}</span>
         </div>
         <span className="v2-elem-info-sub" title={motionText}>
           {motionText}
@@ -169,7 +163,7 @@ const NodeThumb: React.FC<{ node: VfxNode; file: any; registry: any }> = React.m
       <div className="v2-node-thumb" style={{ padding: "0 10px", justifyContent: "space-between" }}>
         <SlidersHorizontal size={15} color="var(--accent-lime)" />
         <span style={{ fontSize: 10.5, color: "var(--text-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {asset?.stage ? `阶段: ${asset.stage}` : asset?.shaderKind || "右侧检查器调参"}
+          {asset?.stage ? t("thumb.stage", { stage: asset.stage }) : asset?.shaderKind || t("thumb.inspectorHint")}
         </span>
       </div>
     );
@@ -196,6 +190,14 @@ interface CanvasCtxMenu {
 }
 
 export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
+  const { t } = useTranslation();
+  const portLabels: Record<string, string> = {
+    texture: t("ports.texture"),
+    palette: t("ports.palette"),
+    element: t("ports.element"),
+    trait: t("ports.trait"),
+    shader: t("ports.shader")
+  };
   const workspaceMode = useStudioStore(s => s.workspaceMode);
   const leftDockOpen = useStudioStore(s => s.leftDockOpen);
   const toggleComposer = useStudioStore(s => s.toggleComposer);
@@ -616,7 +618,7 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
       if (target && connectWire(fromNode.id, "auto", target.id)) {
         const fromLabel = fromNode.data?.name || registry?.get(fromNode.type, fromNode.data?.assetId)?.name || fromNode.type;
         const toLabel = target.data?.name || registry?.get(target.type, target.data?.assetId)?.name || target.type;
-        showToast(`已连接「${fromLabel}」→「${toLabel}」`);
+        showToast(t("canvas.toastConnected", { from: fromLabel, to: toLabel }));
       }
     };
 
@@ -719,10 +721,10 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
                 opacity={fn.bypass || tn.bypass ? 0.28 : 0.9}
                 onClick={() => {
                   removeWire(w.id);
-                  showToast("已断开连线");
+                  showToast(t("canvas.toastWireRemoved"));
                 }}
               >
-                <title>点击断开此连线（或在目标节点下方标签点击 ×）</title>
+                <title>{t("canvas.wireRemoveHint")}</title>
               </path>
             );
           })}
@@ -741,7 +743,7 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
         {visibleNodes.map(node => {
           const selected = selectedNodeIds.includes(node.id);
           const asset = node.data?.assetId ? registry?.get(node.type, node.data.assetId) : null;
-          const title = node.data?.name || asset?.name || (node.type === "composite" ? "复合节点" : node.type);
+          const title = node.data?.name || asset?.name || (node.type === "composite" ? t("canvas.compositeFallback") : node.type);
           const canOutput = OUTPUT_NODE_TYPES.has(node.type);
           const canInput = INPUT_NODE_TYPES.has(node.type);
           const incoming = incomingWiresByNode.get(node.id) || [];
@@ -766,7 +768,7 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
                 <span
                   className={`v2-node-in-dot ${incoming.length > 0 ? "connected" : ""} ${isDropValid ? "active" : ""}`}
                   style={{ top: ANCHOR_Y - 6 }}
-                  title="统一输入断点：从其他节点右侧 + 拖入此卡片任意位置即可自动连接"
+                  title={t("canvas.inputDotHint")}
                 />
               )}
 
@@ -777,7 +779,7 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
                   className="v2-node-plus-handle"
                   style={{ top: ANCHOR_Y - 12 }}
                   onPointerDown={handlePlusOutputDown(node)}
-                  title="按住拖到目标节点任意位置，即可自动连接"
+                  title={t("canvas.plusHandleHint")}
                 >
                   <Plus size={13} strokeWidth={2.6} />
                 </button>
@@ -791,7 +793,7 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
                   </div>
                   <div className="v2-node-type">
                     {node.type === "composite"
-                      ? `复合 · ${(node.data?.children || []).length} 部件`
+                      ? t("canvas.compositeParts", { count: (node.data?.children || []).length })
                       : node.data?.role || node.type}
                   </div>
                 </div>
@@ -832,20 +834,20 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
                           e.stopPropagation();
                           setSelection([src.id]);
                         }}
-                        title={`点击选中来源节点「${srcName}」`}
+                        title={t("canvas.selectSourceHint", { name: srcName })}
                       >
                         <span className="v2-conn-dot" style={{ background: color }} />
                         <span className="v2-conn-txt">
-                          {PORT_LABELS[w.port] || w.port}: {srcName}
+                          {portLabels[w.port] || w.port}: {srcName}
                         </span>
                         <button
                           type="button"
                           className="v2-conn-x"
-                          title="断开连接"
+                          title={t("canvas.disconnect")}
                           onClick={e => {
                             e.stopPropagation();
                             removeWire(w.id);
-                            showToast(`已断开 ${PORT_LABELS[w.port] || w.port}: ${srcName}`);
+                            showToast(t("canvas.toastDisconnected", { port: portLabels[w.port] || w.port, name: srcName }));
                           }}
                         >
                           <X size={9} />
@@ -878,20 +880,20 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
         {selectedLayerNodes.length >= 2 ? (
           <div className="v2-multisel-bar">
             <span style={{ fontSize: 11, color: "var(--text-2)" }}>
-              已框选 {selectedLayerNodes.length} 个主体节点
+              {t("canvas.selectedBodies", { count: selectedLayerNodes.length })}
             </span>
             <button className="v2-btn sm lime" onClick={() => mergeSelectedIntoComposite()}>
               <Combine size={12} />
-              <span>合并为复合节点</span>
+              <span>{t("canvas.mergeComposite")}</span>
             </button>
             <button className="v2-btn sm danger" onClick={() => removeSelectedNodes()}>
               <Trash2 size={11} />
-              <span>删除</span>
+              <span>{t("common.delete")}</span>
             </button>
           </div>
         ) : (
           <div className="v2-canvas-hint">
-            左键框选 · 右键空白显隐 AI · 悬停 + 拖线 · F 自动聚焦
+            {t("canvas.quickHint")}
           </div>
         )}
       </div>
@@ -900,19 +902,19 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
       <div className="v2-canvas-hud">
         <button
           className="v2-btn icon sm"
-          title="自动聚焦节点 (F，未选中时适配全图)"
+          title={t("canvas.autoFocusHint")}
           onClick={() => handleAutoFocus(false)}
         >
           <Crosshair size={13} />
         </button>
         <div className="v2-sep" style={{ height: 14 }} />
-        <button className="v2-btn icon sm" title="缩小" onClick={() => { setSmoothCam(false); setCam(c => ({ ...c, scale: clamp(c.scale - 0.1, 0.38, 1.8) })); }}>
+        <button className="v2-btn icon sm" title={t("common.zoomOut")} onClick={() => { setSmoothCam(false); setCam(c => ({ ...c, scale: clamp(c.scale - 0.1, 0.38, 1.8) })); }}>
           −
         </button>
         <span className="mono" style={{ minWidth: 40, textAlign: "center", fontSize: 11 }}>
           {Math.round(cam.scale * 100)}%
         </span>
-        <button className="v2-btn icon sm" title="放大" onClick={() => { setSmoothCam(false); setCam(c => ({ ...c, scale: clamp(c.scale + 0.1, 0.38, 1.8) })); }}>
+        <button className="v2-btn icon sm" title={t("common.zoomIn")} onClick={() => { setSmoothCam(false); setCam(c => ({ ...c, scale: clamp(c.scale + 0.1, 0.38, 1.8) })); }}>
           +
         </button>
       </div>
@@ -934,7 +936,7 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
               }}
             >
               <Combine size={13} />
-              <span>合并为复合节点 ({selectedLayerNodes.length})</span>
+              <span>{t("canvas.mergeCompositeCount", { count: selectedLayerNodes.length })}</span>
             </button>
           )}
 
@@ -947,7 +949,7 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
               }}
             >
               <Ungroup size={13} />
-              <span>拆分为独立节点</span>
+              <span>{t("canvas.splitNodes")}</span>
             </button>
           )}
 
@@ -958,13 +960,13 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
                 setCtxMenu(null);
                 window.dispatchEvent(
                   new CustomEvent("vfx-open-card-modal", {
-                    detail: { mode: "save", presetName: ctxTargetNode.data?.name || "自定义参考卡" }
+                    detail: { mode: "save", presetName: ctxTargetNode.data?.name || t("canvas.customCardPreset") }
                   })
                 );
               }}
             >
               <BookmarkPlus size={13} />
-              <span>存为参考卡</span>
+              <span>{t("canvas.saveAsCard")}</span>
             </button>
           )}
 
@@ -977,12 +979,12 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
             onClick={() => {
               const cur = ctxTargetNode.data?.name || ctxTargetNode.type;
               setCtxMenu(null);
-              const next = window.prompt("重命名节点：", cur);
+              const next = window.prompt(t("canvas.renamePrompt"), cur);
               if (next?.trim()) renameNode(ctxTargetNode.id, next.trim());
             }}
           >
             <Pencil size={12} />
-            <span>重命名</span>
+            <span>{t("common.rename")}</span>
           </button>
 
           <button
@@ -993,7 +995,7 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
             }}
           >
             <Copy size={12} />
-            <span>复制节点</span>
+            <span>{t("canvas.duplicateNode")}</span>
           </button>
 
           <button
@@ -1004,7 +1006,7 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
             }}
           >
             {ctxTargetNode.bypass ? <Eye size={12} /> : <EyeOff size={12} />}
-            <span>{ctxTargetNode.bypass ? "显示节点" : "隐藏节点"}</span>
+            <span>{ctxTargetNode.bypass ? t("canvas.showNode") : t("canvas.hideNode")}</span>
           </button>
 
           <div className="v2-pop-sep" />
@@ -1017,7 +1019,7 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
             }}
           >
             <Trash2 size={12} />
-            <span>删除{selectedNodeIds.length > 1 ? ` (${selectedNodeIds.length} 项)` : ""}</span>
+            <span>{t("common.delete")}{selectedNodeIds.length > 1 ? t("canvas.deleteCount", { count: selectedNodeIds.length }) : ""}</span>
           </button>
         </div>
       )}

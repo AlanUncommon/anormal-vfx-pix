@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import { ChevronDown, ChevronUp, Eye, EyeOff, Film } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { findNodeOrChild, useStudioStore } from "@ui/store/studio-store";
 import { compileVfxFile } from "@sdk/core/vfx-file.js";
 import type { VfxNode } from "@ui/types/studio";
@@ -18,6 +19,7 @@ interface TrackEntry {
 }
 
 export const MultiTrackTimeline: React.FC = () => {
+  const { t } = useTranslation();
   const timelineOpen = useStudioStore(s => s.timelineOpen);
   const toggleTimeline = useStudioStore(s => s.toggleTimeline);
   const tabs = useStudioStore(s => s.tabs);
@@ -57,7 +59,7 @@ export const MultiTrackTimeline: React.FC = () => {
       out.push({
         id: n.id,
         parentCompositeId: parentComp?.id || null,
-        name: parentComp ? `${parentComp.data?.name || "复合"} / ${baseName}` : baseName,
+        name: parentComp ? `${parentComp.data?.name || t("timeline.composite")} / ${baseName}` : baseName,
         role: n.data?.role || "",
         bypass: Boolean(n.bypass || parentComp?.bypass),
         solo: Boolean(n.data?.solo),
@@ -76,7 +78,7 @@ export const MultiTrackTimeline: React.FC = () => {
       }
     }
     return out;
-  }, [activeTab, registry, totalFrames]);
+  }, [activeTab, registry, totalFrames, t]);
 
   const selectTrack = (tr: TrackEntry) => {
     if (tr.parentCompositeId) {
@@ -134,12 +136,12 @@ export const MultiTrackTimeline: React.FC = () => {
       <div className="v2-tl-bar">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Film size={12} color="var(--accent-lime)" />
-          <span style={{ fontWeight: 600, fontSize: 11.5 }}>多部件时间轴 ({tracks.length} 轨道)</span>
+          <span style={{ fontWeight: 600, fontSize: 11.5 }}>{t("timeline.title")} {t("timeline.trackCount", { count: tracks.length })}</span>
           <span className="mono" style={{ fontSize: 10.5, color: "var(--text-3)" }}>
-            帧 01..{String(totalFrames).padStart(2, "0")} · 24 fps
+            {t("timeline.frameRange", { end: String(totalFrames).padStart(2, "0") })}
           </span>
         </div>
-        <button className="v2-btn icon sm" onClick={toggleTimeline} title="展开/收起时间轴">
+        <button className="v2-btn icon sm" onClick={toggleTimeline} title={t("timeline.toggleHint")}>
           {timelineOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
         </button>
       </div>
@@ -168,7 +170,7 @@ export const MultiTrackTimeline: React.FC = () => {
                           if (found) found.node.data = { ...(found.node.data || {}), solo: !found.node.data?.solo };
                         });
                       }}
-                      title="独奏此部件"
+                      title={t("timeline.soloHint")}
                     >
                       S
                     </button>
@@ -182,7 +184,7 @@ export const MultiTrackTimeline: React.FC = () => {
                           if (found) found.node.bypass = !found.node.bypass;
                         });
                       }}
-                      title="隐藏/显示轨道"
+                      title={t("timeline.toggleTrackHint")}
                     >
                       {tr.bypass ? <EyeOff size={10} /> : <Eye size={10} />}
                     </button>
@@ -216,7 +218,7 @@ export const MultiTrackTimeline: React.FC = () => {
           })}
           {tracks.length === 0 && (
             <div style={{ padding: 14, color: "var(--text-3)", fontSize: 11 }}>
-              当前画布暂无形态图层节点。从左侧节点库拖入或使用下方 AI 输入框创建特效。
+              {t("timeline.empty")}
             </div>
           )}
         </div>

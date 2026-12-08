@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, Download, Grid, Lock, Maximize2, Pause, Play, RotateCcw, Scissors, Unlock, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import {
   DEFAULT_SPRITE_EXPORT_CONFIG,
   buildExportPreviewFrameRgba,
@@ -101,6 +102,7 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
   onClose,
   onExportBlob
 }) => {
+  const { t } = useTranslation();
   const srcW = renderClip?.width || 128;
   const srcH = renderClip?.height || 128;
   const frameCount = renderClip?.frameCount || 1;
@@ -382,11 +384,11 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
       const ctx = canvas.getContext("2d")!;
       ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), plan.sheetW, plan.sheetH), 0, 0);
       const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
-      if (!blob) throw new Error("PNG 编码失败");
+      if (!blob) throw new Error(t("spriteExport.pngEncodeFailed"));
       const base = (fileName || "vfx").replace(/[\\/:*?"<>|\s]+/g, "_");
       const gridTag = plan.rows > 1 ? `${plan.cols}x${plan.rows}` : `${plan.cols}x1`;
       const fname = `${base}_${plan.frameW}x${plan.frameH}_${gridTag}_${frameCount}f.png`;
-      await onExportBlob(blob, fname, `PNG 精灵图 ${plan.sheetW}×${plan.sheetH} (${plan.frameW}×${plan.frameH}/帧 · ${frameCount}帧)`);
+      await onExportBlob(blob, fname, t("spriteExport.exportLabel", { sheetW: plan.sheetW, sheetH: plan.sheetH, frameW: plan.frameW, frameH: plan.frameH, frames: frameCount }));
       onClose();
     } finally {
       setExporting(false);
@@ -402,12 +404,12 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
         <div className="v2-modal-head">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Download size={15} color="var(--accent-lime)" />
-            <span style={{ fontWeight: 600 }}>PNG 精灵序列图导出工坊</span>
+            <span style={{ fontWeight: 600 }}>{t("spriteExport.title")}</span>
             <span className="v2-export-meta-pill mono">
-              源画布 {srcW}×{srcH} · {frameCount}帧 · {fps}fps
+              {t("spriteExport.metaPill", { w: srcW, h: srcH, frames: frameCount, fps })}
             </span>
           </div>
-          <button type="button" className="v2-btn icon sm" onClick={onClose} title="关闭">
+          <button type="button" className="v2-btn icon sm" onClick={onClose} title={t("common.close")}>
             <X size={14} />
           </button>
         </div>
@@ -422,7 +424,7 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                 onClick={() => setPreviewTab("frame")}
               >
                 <Maximize2 size={11} />
-                <span>{cfg.cropMode === "none" ? "单帧输出预览" : "单帧裁边预览"}</span>
+                <span>{cfg.cropMode === "none" ? t("spriteExport.previewFrameRaw") : t("spriteExport.previewFrameCropped")}</span>
               </button>
               <button
                 type="button"
@@ -433,7 +435,7 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                 }}
               >
                 <Grid size={11} />
-                <span>精灵图网格总览</span>
+                <span>{t("spriteExport.previewSheet")}</span>
               </button>
             </div>
 
@@ -447,7 +449,7 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                   type="button"
                   className={`v2-btn icon sm ${playing ? "lime" : ""}`}
                   onClick={() => setPlaying(p => !p)}
-                  title={playing ? "暂停预览" : "播放预览"}
+                  title={playing ? t("spriteExport.pausePreview") : t("spriteExport.playPreview")}
                 >
                   {playing ? <Pause size={11} /> : <Play size={11} />}
                 </button>
@@ -470,26 +472,26 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
 
             <div className="v2-export-summary-card">
               <div className="v2-export-stat">
-                <span>裁切区域</span>
+                <span>{t("spriteExport.statCrop")}</span>
                 <strong className="mono">{plan.cropRect.w} × {plan.cropRect.h}</strong>
               </div>
               <div className="v2-export-stat">
-                <span>单帧输出</span>
+                <span>{t("spriteExport.statFrame")}</span>
                 <strong className="mono">{plan.frameW} × {plan.frameH}</strong>
               </div>
               <div className="v2-export-stat">
-                <span>排布矩阵</span>
-                <strong className="mono">{plan.cols}列 × {plan.rows}行</strong>
+                <span>{t("spriteExport.statMatrix")}</span>
+                <strong className="mono">{t("spriteExport.statMatrixValue", { cols: plan.cols, rows: plan.rows })}</strong>
               </div>
               <div className="v2-export-stat highlight">
-                <span>精灵图总尺寸</span>
+                <span>{t("spriteExport.statSheet")}</span>
                 <strong className="mono">{plan.sheetW} × {plan.sheetH} px</strong>
               </div>
             </div>
 
             {isHugeSheet && (
               <div className="v2-export-warn">
-                当前总图超过 8192px，建议切换为「自定义网格」排布或降低单帧分辨率以兼容主流游戏引擎显存上限。
+                {t("spriteExport.hugeWarn")}
               </div>
             )}
           </div>
@@ -500,10 +502,10 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
             <div className="v2-export-group">
               <div className="v2-export-group-head">
                 <Scissors size={12} color="var(--accent-lime)" />
-                <span>裁边策略</span>
+                <span>{t("spriteExport.cropTitle")}</span>
                 {!unionBounds.empty && (
                   <span className="mono" style={{ marginLeft: "auto", fontSize: 10, color: "var(--text-3)" }}>
-                    全帧有效区 {unionBounds.width}×{unionBounds.height}
+                    {t("spriteExport.unionBounds", { w: unionBounds.width, h: unionBounds.height })}
                   </span>
                 )}
               </div>
@@ -513,27 +515,27 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                   className={`v2-export-seg-btn ${cfg.cropMode === "none" ? "active" : ""}`}
                   onClick={() => handleCropModeChange("none")}
                 >
-                  不裁边 (保留整画布)
+                  {t("spriteExport.cropNone")}
                 </button>
                 <button
                   type="button"
                   className={`v2-export-seg-btn ${cfg.cropMode === "auto" ? "active" : ""}`}
                   onClick={() => handleCropModeChange("auto")}
                 >
-                  全帧自动裁边
+                  {t("spriteExport.cropAuto")}
                 </button>
                 <button
                   type="button"
                   className={`v2-export-seg-btn ${cfg.cropMode === "manual" ? "active" : ""}`}
                   onClick={() => handleCropModeChange("manual")}
                 >
-                  手动裁边
+                  {t("spriteExport.cropManual")}
                 </button>
               </div>
 
               {cfg.cropMode === "auto" && (
                 <div className="v2-export-inline-row">
-                  <label>四边留白 (px)</label>
+                  <label>{t("spriteExport.cropPadding")}</label>
                   <input
                     type="range"
                     min={0}
@@ -584,7 +586,7 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                         }))
                       }
                     >
-                      填入全帧有效像素包围盒 ({unionBounds.minX},{unionBounds.minY} · {unionBounds.width}×{unionBounds.height})
+                      {t("spriteExport.fillUnionBounds", { minX: unionBounds.minX, minY: unionBounds.minY, w: unionBounds.width, h: unionBounds.height })}
                     </button>
                   )}
                 </div>
@@ -595,21 +597,21 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
             <div className="v2-export-group">
               <div className="v2-export-group-head">
                 <Maximize2 size={12} color="var(--accent-lime)" />
-                <span>输出分辨率尺寸</span>
+                <span>{t("spriteExport.sizeTitle")}</span>
                 <div className="v2-export-mini-tabs">
                   <button
                     type="button"
                     className={cfg.sizeMode === "frame" ? "active" : ""}
                     onClick={() => setCfg(prev => ({ ...prev, sizeMode: "frame", frameW: plan.frameW, frameH: plan.frameH }))}
                   >
-                    按单帧
+                    {t("spriteExport.sizeByFrame")}
                   </button>
                   <button
                     type="button"
                     className={cfg.sizeMode === "sheet" ? "active" : ""}
                     onClick={() => setCfg(prev => ({ ...prev, sizeMode: "sheet", sheetTargetW: plan.sheetW, sheetTargetH: plan.sheetH }))}
                   >
-                    按总图
+                    {t("spriteExport.sizeBySheet")}
                   </button>
                 </div>
               </div>
@@ -618,7 +620,7 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                 <>
                   <div className="v2-export-dim-row">
                     <label className="v2-export-num-box" style={{ flex: 1 }}>
-                      <span>单帧宽 W</span>
+                      <span>{t("spriteExport.frameWidth")}</span>
                       <input
                         type="number"
                         className="v2-input sm mono"
@@ -631,13 +633,13 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                     <button
                       type="button"
                       className={`v2-btn icon sm ${cfg.lockAspect ? "active" : ""}`}
-                      title={cfg.lockAspect ? "已锁定宽高比（点击解锁自由拉伸）" : "已解锁宽高比（点击锁定）"}
+                      title={cfg.lockAspect ? t("spriteExport.aspectLocked") : t("spriteExport.aspectUnlocked")}
                       onClick={() => setCfg(prev => ({ ...prev, lockAspect: !prev.lockAspect }))}
                     >
                       {cfg.lockAspect ? <Lock size={12} /> : <Unlock size={12} />}
                     </button>
                     <label className="v2-export-num-box" style={{ flex: 1 }}>
-                      <span>单帧高 H</span>
+                      <span>{t("spriteExport.frameHeight")}</span>
                       <input
                         type="number"
                         className="v2-input sm mono"
@@ -650,7 +652,7 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                     <button
                       type="button"
                       className="v2-btn icon sm"
-                      title="互换宽高 (W ↔ H)"
+                      title={t("spriteExport.swapHint")}
                       onClick={() => setCfg(prev => ({ ...prev, lockAspect: false, frameW: prev.frameH, frameH: prev.frameW }))}
                     >
                       <ArrowLeftRight size={12} />
@@ -685,7 +687,7 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                 <>
                   <div className="v2-export-dim-row">
                     <label className="v2-export-num-box" style={{ flex: 1 }}>
-                      <span>总图目标宽</span>
+                      <span>{t("spriteExport.sheetWidth")}</span>
                       <input
                         type="number"
                         className="v2-input sm mono"
@@ -698,13 +700,13 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                     <button
                       type="button"
                       className={`v2-btn icon sm ${cfg.lockAspect ? "active" : ""}`}
-                      title={cfg.lockAspect ? "保持单帧原始比例" : "按总图自由拉满每格"}
+                      title={cfg.lockAspect ? t("spriteExport.sheetKeepRatio") : t("spriteExport.sheetStretchFill")}
                       onClick={() => setCfg(prev => ({ ...prev, lockAspect: !prev.lockAspect }))}
                     >
                       {cfg.lockAspect ? <Lock size={12} /> : <Unlock size={12} />}
                     </button>
                     <label className="v2-export-num-box" style={{ flex: 1 }}>
-                      <span>总图目标高</span>
+                      <span>{t("spriteExport.sheetHeight")}</span>
                       <input
                         type="number"
                         className="v2-input sm mono"
@@ -732,21 +734,21 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
 
               {aspectMismatch && (
                 <div className="v2-export-inline-row">
-                  <label>比例不同适配</label>
+                  <label>{t("spriteExport.fitTitle")}</label>
                   <div className="v2-export-seg" style={{ flex: 1 }}>
                     <button
                       type="button"
                       className={`v2-export-seg-btn ${cfg.fitMode === "contain" ? "active" : ""}`}
                       onClick={() => setCfg(prev => ({ ...prev, fitMode: "contain" }))}
                     >
-                      等比居中留白
+                      {t("spriteExport.fitContain")}
                     </button>
                     <button
                       type="button"
                       className={`v2-export-seg-btn ${cfg.fitMode === "stretch" ? "active" : ""}`}
                       onClick={() => setCfg(prev => ({ ...prev, fitMode: "stretch" }))}
                     >
-                      拉伸填满单帧
+                      {t("spriteExport.fitStretch")}
                     </button>
                   </div>
                 </div>
@@ -757,7 +759,7 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
             <div className="v2-export-group">
               <div className="v2-export-group-head">
                 <Grid size={12} color="var(--accent-lime)" />
-                <span>精灵图排布与采样</span>
+                <span>{t("spriteExport.layoutTitle")}</span>
               </div>
               <div className="v2-export-seg">
                 <button
@@ -765,27 +767,27 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                   className={`v2-export-seg-btn ${cfg.layout === "horizontal" ? "active" : ""}`}
                   onClick={() => setCfg(prev => ({ ...prev, layout: "horizontal" }))}
                 >
-                  单行横排 ({frameCount}×1)
+                  {t("spriteExport.layoutHorizontal", { count: frameCount })}
                 </button>
                 <button
                   type="button"
                   className={`v2-export-seg-btn ${cfg.layout === "vertical" ? "active" : ""}`}
                   onClick={() => setCfg(prev => ({ ...prev, layout: "vertical" }))}
                 >
-                  单列竖排 (1×{frameCount})
+                  {t("spriteExport.layoutVertical", { count: frameCount })}
                 </button>
                 <button
                   type="button"
                   className={`v2-export-seg-btn ${cfg.layout === "grid" ? "active" : ""}`}
                   onClick={() => setCfg(prev => ({ ...prev, layout: "grid" }))}
                 >
-                  自定义网格
+                  {t("spriteExport.layoutGrid")}
                 </button>
               </div>
 
               {cfg.layout === "grid" && (
                 <div className="v2-export-inline-row">
-                  <label>每行列数</label>
+                  <label>{t("spriteExport.colsLabel")}</label>
                   <input
                     type="number"
                     className="v2-input sm mono"
@@ -803,18 +805,18 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                         className={`v2-export-chip ${cfg.gridCols === c ? "active" : ""}`}
                         onClick={() => setCfg(prev => ({ ...prev, gridCols: c }))}
                       >
-                        {c}列
+                        {t("spriteExport.colsChip", { count: c })}
                       </button>
                     ))}
                   </div>
                   <span className="mono" style={{ fontSize: 10.5, color: "var(--text-3)" }}>
-                    → {plan.rows}行
+                    {t("spriteExport.rowsSuffix", { count: plan.rows })}
                   </span>
                 </div>
               )}
 
               <div className="v2-export-inline-row">
-                <label>帧间距</label>
+                <label>{t("spriteExport.spacingLabel")}</label>
                 <input
                   type="number"
                   className="v2-input sm mono"
@@ -830,26 +832,26 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
                     checked={cfg.potAlign}
                     onChange={e => setCfg(prev => ({ ...prev, potAlign: e.target.checked }))}
                   />
-                  <span>2 的幂次贴图对齐 (POT)</span>
+                  <span>{t("spriteExport.potLabel")}</span>
                 </label>
               </div>
 
               <div className="v2-export-inline-row">
-                <label>缩放算法</label>
+                <label>{t("spriteExport.resampleLabel")}</label>
                 <div className="v2-export-seg" style={{ flex: 1 }}>
                   <button
                     type="button"
                     className={`v2-export-seg-btn ${cfg.resample === "nearest" ? "active" : ""}`}
                     onClick={() => setCfg(prev => ({ ...prev, resample: "nearest" }))}
                   >
-                    像素锐利 (Nearest)
+                    {t("spriteExport.resampleNearest")}
                   </button>
                   <button
                     type="button"
                     className={`v2-export-seg-btn ${cfg.resample === "bilinear" ? "active" : ""}`}
                     onClick={() => setCfg(prev => ({ ...prev, resample: "bilinear" }))}
                   >
-                    平滑缩放 (Bilinear)
+                    {t("spriteExport.resampleBilinear")}
                   </button>
                 </div>
               </div>
@@ -860,15 +862,15 @@ export const SpriteExportModal: React.FC<SpriteExportModalProps> = ({
         <div className="v2-export-footer">
           <button type="button" className="v2-btn sm" onClick={handleReset}>
             <RotateCcw size={12} />
-            <span>重置为 {srcW}×{srcH} 不裁边</span>
+            <span>{t("spriteExport.resetBtn", { w: srcW, h: srcH })}</span>
           </button>
           <div style={{ display: "flex", gap: 8 }}>
             <button type="button" className="v2-btn sm" onClick={onClose}>
-              取消
+              {t("common.cancel")}
             </button>
             <button type="button" className="v2-btn sm lime" disabled={exporting} onClick={handleDoExport}>
               <Download size={12} />
-              <span>{exporting ? "正在编码 PNG..." : `导出 PNG 精灵图 (${plan.sheetW}×${plan.sheetH})`}</span>
+              <span>{exporting ? t("spriteExport.encoding") : t("spriteExport.exportBtn", { w: plan.sheetW, h: plan.sheetH })}</span>
             </button>
           </div>
         </div>

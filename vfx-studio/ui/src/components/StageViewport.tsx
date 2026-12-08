@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, ChevronDown, Grid, Pause, Play, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { clamp } from "@sdk/core/math.js";
 import { normalizeStageSize } from "@sdk/core/vfx-file.js";
 import { compileMc3dScene } from "@sdk/mc3d/compiler.js";
 import { getHostBridge } from "@ui/bridge/index";
+import i18n from "@ui/i18n";
 import { useStudioStore } from "@ui/store/studio-store";
 import { encodeWavBlob, playStereoBuffer, unlockAudioContext } from "@ui/utils/audio-player";
 import { TransformGizmo } from "./TransformGizmo";
@@ -12,14 +14,14 @@ import { SpriteExportModal } from "./SpriteExportModal";
 
 const STAGE_SIZE = 320;
 
-const STAGE_SIZE_PRESETS: Array<{ label: string; w: number; h: number }> = [
-  { label: "64×64 微型", w: 64, h: 64 },
-  { label: "128×128 标准", w: 128, h: 128 },
-  { label: "256×256 大范围", w: 256, h: 256 },
-  { label: "256×128 横幅", w: 256, h: 128 },
-  { label: "128×256 竖幅", w: 128, h: 256 },
-  { label: "128×384 超长竖", w: 128, h: 384 },
-  { label: "384×128 超宽横", w: 384, h: 128 }
+const STAGE_SIZE_PRESETS: Array<{ labelKey: string; w: number; h: number }> = [
+  { labelKey: "mini", w: 64, h: 64 },
+  { labelKey: "standard", w: 128, h: 128 },
+  { labelKey: "large", w: 256, h: 256 },
+  { labelKey: "wide", w: 256, h: 128 },
+  { labelKey: "tall", w: 128, h: 256 },
+  { labelKey: "extraTall", w: 128, h: 384 },
+  { labelKey: "extraWide", w: 384, h: 128 }
 ];
 
 function downloadBlob(blob: Blob, filename: string) {
@@ -54,20 +56,22 @@ async function deliverExportBlob(
       const res = await getHostBridge().saveExportToDisk!({ filename, base64, exportDir });
       savedPath = res?.savedPath || "";
     } catch (err: any) {
-      showToast(`写入导出目录失败：${err.message}`);
+      console.error("[export] write to export dir failed", err);
+      showToast(i18n.t("stage.toastWriteFailed"));
     }
   }
   if (!exportDir || alsoDownload) {
     downloadBlob(blob, filename);
   }
   if (savedPath) {
-    showToast(`${label} 已保存到 ${savedPath}`);
+    showToast(i18n.t("stage.toastSavedTo", { label, path: savedPath }));
   } else {
-    showToast(`已导出 ${label}`);
+    showToast(i18n.t("stage.toastExported", { label }));
   }
 }
 
 export const StageViewport: React.FC = () => {
+  const { t } = useTranslation();
   const rightDockOpen = useStudioStore(s => s.rightDockOpen);
   const workspaceMode = useStudioStore(s => s.workspaceMode);
   const tabs = useStudioStore(s => s.tabs);
@@ -88,7 +92,7 @@ export const StageViewport: React.FC = () => {
   const updateStageSize = useStudioStore(s => s.updateStageSize);
   const showToast = useStudioStore(s => s.showToast);
 
-  const activeTab = tabs.find(t => t.path === activePath) || null;
+  const activeTab = tabs.find(tab => tab.path === activePath) || null;
   const file = activeTab?.file || null;
   const primaryNodeId = activeCompositeChildId || selectedNodeIds[0] || null;
 
@@ -311,7 +315,7 @@ export const StageViewport: React.FC = () => {
     if (!file || !clipRuntime.baked) return;
     const blob = encodeWavBlob(clipRuntime.baked.wetL, clipRuntime.baked.wetR);
     const fname = `${(file.name || "vfx").replace(/[\\/:*?"<>|\s]+/g, "_")}.wav`;
-    deliverExportBlob(blob, fname, studioSettings, showToast, "WAV 音效");
+    deliverExportBlob(blob, fname, studioSettings, showToast, t("stage.labelWav"));
   };
 
   const handleExportMp4 = async () => {
@@ -367,9 +371,10 @@ export const StageViewport: React.FC = () => {
       });
       const base = (file.name || "vfx").replace(/[\\/:*?"<>|\s]+/g, "_");
       const fname = alphaFallback ? `${base}_${outWidth}x${outHeight}.mp4` : `${base}_${outWidth}x${outHeight}_alpha.mp4`;
-      await deliverExportBlob(blob, fname, studioSettings, showToast, `${outWidth}×${outHeight} 高清 MP4 (${N} 帧)`);
+      await deliverExportBlob(blob, fname, studioSettings, showToast, t("stage.labelMp4", { width: outWidth, height: outHeight, frames: N }));
     } catch (err: any) {
-      showToast(`导出 MP4 失败：${err.message}`);
+      console.error("[export] mp4 failed", err);
+      showToast(t("stage.toastMp4Failed"));
     } finally {
       setExportingMp4(false);
     }
@@ -388,9 +393,10 @@ export const StageViewport: React.FC = () => {
             namespace: "pixvfx",
             outSubdir: studioSettings.exportDir || undefined
           });
-          showToast(`已导出 MC 3D (RP+BP) -> ${res.relOutDir}`);
+          showToast(t("stage.toastMc3dExported", { dir: res.relOutDir }));
         } catch (err: any) {
-          showToast(`导出 MC 3D 失败：${err.message}`);
+          console.error("[export] mc3d failed", err);
+          showToast(t("stage.toastMc3dFailed"));
         }
       }
     };
@@ -407,14 +413,14 @@ export const StageViewport: React.FC = () => {
       <div className="v2-stage-section">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", position: "relative" }}>
           <span style={{ fontWeight: 600, fontSize: 12 }}>
-            {workspaceMode === "3d" ? "3D MC 舞台" : "2D 透明预览"}
+            {workspaceMode === "3d" ? t("stage.title3d") : t("stage.title2d")}
           </span>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             {workspaceMode === "2d" && file && (
               <button
                 type="button"
                 className={`v2-stage-size-btn mono ${sizePopOpen || stageDims.width !== 128 || stageDims.height !== 128 ? "active" : ""}`}
-                title="调整技能逻辑画布尺寸与参考网格（支持超长竖幅/横幅，默认不裁边）"
+                title={t("stage.sizeBtnHint")}
                 onClick={() => setSizePopOpen(o => !o)}
               >
                 <span>{stageDims.width}×{stageDims.height}</span>
@@ -422,12 +428,12 @@ export const StageViewport: React.FC = () => {
               </button>
             )}
             <span className="mono" style={{ fontSize: 10.5, color: "var(--accent-lime)" }}>
-              帧 {String(currentFrame + 1).padStart(2, "0")}/{frameTotal}
+              {t("stage.frameCounter", { current: String(currentFrame + 1).padStart(2, "0"), total: frameTotal })}
             </span>
             {workspaceMode === "3d" && (
               <button
                 className={`v2-btn icon sm ${stageOptsOpen ? "active" : ""}`}
-                title="MC 3D 视角设置"
+                title={t("stage.cameraSettingsHint")}
                 onClick={() => setStageOptsOpen(o => !o)}
               >
                 <SlidersHorizontal size={12} />
@@ -438,12 +444,12 @@ export const StageViewport: React.FC = () => {
           {workspaceMode === "2d" && sizePopOpen && file && (
             <div className="v2-pop-menu v2-stage-size-pop">
               <div className="v2-stage-size-head">
-                <span>画布范围分辨率 (W × H)</span>
+                <span>{t("stage.sizeTitle")}</span>
                 <span className="mono" style={{ fontSize: 10, color: "var(--text-3)" }}>32..512px</span>
               </div>
               <div className="v2-stage-size-inputs">
                 <label>
-                  <span>宽</span>
+                  <span>{t("stage.width")}</span>
                   <input
                     type="number"
                     className="v2-input sm mono"
@@ -457,7 +463,7 @@ export const StageViewport: React.FC = () => {
                 <button
                   type="button"
                   className="v2-btn icon sm"
-                  title="横竖互换 (W ↔ H)"
+                  title={t("stage.swapHint")}
                   onClick={() => {
                     const prevW = draftW;
                     setDraftW(draftH);
@@ -467,7 +473,7 @@ export const StageViewport: React.FC = () => {
                   <ArrowLeftRight size={11} />
                 </button>
                 <label>
-                  <span>高</span>
+                  <span>{t("stage.height")}</span>
                   <input
                     type="number"
                     className="v2-input sm mono"
@@ -486,13 +492,13 @@ export const StageViewport: React.FC = () => {
                     setSizePopOpen(false);
                   }}
                 >
-                  应用
+                  {t("common.apply")}
                 </button>
               </div>
               <div className="v2-stage-size-presets">
                 {STAGE_SIZE_PRESETS.map(p => (
                   <button
-                    key={p.label}
+                    key={p.labelKey}
                     type="button"
                     className={`v2-export-chip ${stageDims.width === p.w && stageDims.height === p.h ? "active" : ""}`}
                     onClick={() => {
@@ -502,7 +508,7 @@ export const StageViewport: React.FC = () => {
                       setSizePopOpen(false);
                     }}
                   >
-                    {p.label}
+                    {t(`stage.presets.${p.labelKey}`, { w: p.w, h: p.h })}
                   </button>
                 ))}
               </div>
@@ -512,14 +518,14 @@ export const StageViewport: React.FC = () => {
                   checked={rescaleExisting}
                   onChange={e => setRescaleExisting(e.target.checked)}
                 />
-                <span>同步缩放画布上现有节点</span>
+                <span>{t("stage.rescaleHint")}</span>
               </label>
               <div className="v2-stage-grid-row">
                 <Grid size={11} color="var(--text-3)" />
-                <span>参考网格</span>
+                <span>{t("stage.gridLabel")}</span>
                 <div className="v2-export-mini-tabs" style={{ marginLeft: "auto" }}>
                   {[
-                    { label: "关", val: 0 },
+                    { label: t("common.off"), val: 0 },
                     { label: "16px", val: 16 },
                     { label: "32px", val: 32 }
                   ].map(g => (
@@ -540,16 +546,16 @@ export const StageViewport: React.FC = () => {
           {workspaceMode === "3d" && stageOptsOpen && (
             <div className="v2-pop-menu" style={{ right: 0, top: "calc(100% + 6px)", width: 210, padding: 10, gap: 8 }}>
               <div className="v2-field">
-                <label>MC 视角</label>
+                <label>{t("stage.cameraLabel")}</label>
                 <select
                   className="v2-select"
                   value={file?.stage?.cameraMode || "third"}
                   onChange={e => updateStageSetting({ cameraMode: e.target.value })}
                 >
-                  <option value="third">第三人称轨道</option>
-                  <option value="first">第一人称手持</option>
-                  <option value="top">俯视法阵</option>
-                  <option value="free">自由漫游</option>
+                  <option value="third">{t("stage.cameraThird")}</option>
+                  <option value="first">{t("stage.cameraFirst")}</option>
+                  <option value="top">{t("stage.cameraTop")}</option>
+                  <option value="free">{t("stage.cameraFree")}</option>
                 </select>
               </div>
             </div>
@@ -588,7 +594,7 @@ export const StageViewport: React.FC = () => {
             }}
           >
             {playing ? <Pause size={12} /> : <Play size={12} />}
-            <span>{playing ? "暂停" : "播放"}</span>
+            <span>{playing ? t("common.pause") : t("common.play")}</span>
           </button>
 
           <canvas
@@ -596,7 +602,7 @@ export const StageViewport: React.FC = () => {
             width={180}
             height={24}
             style={{ flex: 1, height: 24, background: "var(--bg-input)", borderRadius: 4, border: "1px solid var(--border-subtle)", cursor: "pointer" }}
-            title="点击试听合成音效"
+            title={t("stage.waveformHint")}
             onClick={() => {
               if (clipRuntime.baked) playStereoBuffer(clipRuntime.baked.wetL, clipRuntime.baked.wetR, false);
             }}
@@ -606,8 +612,8 @@ export const StageViewport: React.FC = () => {
             className={`v2-btn icon sm ${!muted ? "active" : ""}`}
             title={
               clipRuntime.baked?.sfxCheck
-                ? `${muted ? "开启音效" : "静音"} · 音效质量 ${clipRuntime.baked.sfxCheck.score}/100 (${clipRuntime.baked.sfxCheck.grade})`
-                : (muted ? "开启音效" : "静音")
+                ? `${muted ? t("stage.unmute") : t("stage.mute")} · ${t("stage.audioQuality", { score: clipRuntime.baked.sfxCheck.score, grade: clipRuntime.baked.sfxCheck.grade })}`
+                : (muted ? t("stage.unmute") : t("stage.mute"))
             }
             onClick={() => setMuted(!muted)}
           >

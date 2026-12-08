@@ -15,9 +15,11 @@ import {
   X,
   Zap
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { DEFAULT_TRANSFORM } from "@sdk/core/transform.js";
 import { getHostBridge } from "@ui/bridge/index";
-import { VFX_THEME_CATEGORIES } from "@ui/config/studio-modules";
+import i18n from "@ui/i18n";
 import { useStudioStore } from "@ui/store/studio-store";
 import { findSmartNodePosition } from "@ui/utils/node-layout.js";
 import type { VfxNode } from "@ui/types/studio";
@@ -35,36 +37,31 @@ function loadSavedFidelity(): number {
   return 70;
 }
 
-function describeFidelityTier(val: number): { tier: "creative" | "balanced" | "strict"; label: string; temp: string; hint: string } {
+function describeFidelityTier(t: TFunction, val: number): { tier: "creative" | "balanced" | "strict"; label: string; temp: string; hint: string } {
   const temp = (0.85 - (val / 100) * 0.7).toFixed(2);
   if (val >= 75) {
     return {
       tier: "strict",
-      label: "严格复刻",
+      label: t("composer.fidelityStrict"),
       temp,
-      hint: `相关性 ${val}%（严格复刻 · temp=${temp}）：强锁定参考卡拓扑与完整源码原语，未写 @ 时也会积极自动匹配库内参考卡`
+      hint: t("composer.hintStrict", { val, temp })
     };
   }
   if (val <= 34) {
     return {
       tier: "creative",
-      label: "自由原创",
+      label: t("composer.fidelityCreative"),
       temp,
-      hint: `相关性 ${val}%（自由原创 · temp=${temp}）：关闭隐式自动拉卡，@参考卡仅作风格灵感，鼓励全新剪影与动态编排`
+      hint: t("composer.hintCreative", { val, temp })
     };
   }
   return {
     tier: "balanced",
-    label: "均衡贴合",
+    label: t("composer.fidelityBalanced"),
     temp,
-    hint: `相关性 ${val}%（均衡贴合 · temp=${temp}）：继承参考卡核心像素原语，同时按提示词自由扩展节奏与细节`
+    hint: t("composer.hintBalanced", { val, temp })
   };
 }
-
-const THEME_LABEL_MAP: Record<string, string> = VFX_THEME_CATEGORIES.reduce((acc, item) => {
-  acc[item.id] = item.shortLabel;
-  return acc;
-}, {} as Record<string, string>);
 
 type CreateTargetKind = "body" | "trait" | "element";
 
@@ -81,26 +78,28 @@ interface PartProgressItem {
   reason?: string;
 }
 
-const CREATE_MODE_META: Array<{ id: CreateTargetKind; label: string; placeholder: string; icon: React.ReactNode }> = [
-  {
-    id: "body",
-    label: "主体",
-    placeholder: "描述要生成的复合特效主体，输入 @ 引用参考卡（例：@雷落 @气浪 紫色天雷劈地并激起环形冲击波，Shift+Enter 换行）",
-    icon: <Layers size={11} />
-  },
-  {
-    id: "trait",
-    label: "特性",
-    placeholder: "描述动态修饰特性（例：高速残影抖动叠加像素化故障撕裂，可调强度与拖影间隔）",
-    icon: <Sparkles size={11} />
-  },
-  {
-    id: "element",
-    label: "元素",
-    placeholder: "描述无色物理元素微粒（例：深渊星辉粒子，外溢彗尾火星与晶体回响，配色由色板节点控制）",
-    icon: <Zap size={11} />
-  }
-];
+function createModeMeta(t: TFunction): Array<{ id: CreateTargetKind; label: string; placeholder: string; icon: React.ReactNode }> {
+  return [
+    {
+      id: "body",
+      label: t("composer.createBody"),
+      placeholder: t("composer.placeholderBody"),
+      icon: <Layers size={11} />
+    },
+    {
+      id: "trait",
+      label: t("composer.createTrait"),
+      placeholder: t("composer.placeholderTrait"),
+      icon: <Sparkles size={11} />
+    },
+    {
+      id: "element",
+      label: t("composer.createElement"),
+      placeholder: t("composer.placeholderElement"),
+      icon: <Zap size={11} />
+    }
+  ];
+}
 
 function renderHighlightedPrompt(text: string, knownTriggers: Set<string>) {
   if (!text) return null;
@@ -126,7 +125,7 @@ function buildCompositeNodeFromGenResult(res: any): VfxNode | null {
       ? [
           {
             role: "hero_core",
-            name: res.meta?.name || res.entry.name || "核心主体",
+            name: res.meta?.name || res.entry.name || i18n.t("composer.coreBody"),
             zOrder: 30,
             zone: "hero_body",
             frameStart: 0,
@@ -151,7 +150,7 @@ function buildCompositeNodeFromGenResult(res: any): VfxNode | null {
     y: 0,
     bypass: false,
     data: {
-      name: part.name || part.entry?.name || `部件 ${idx + 1}`,
+      name: part.name || part.entry?.name || i18n.t("composer.partN", { n: idx + 1 }),
       role: part.role || `part_${idx + 1}`,
       zOrder: part.zOrder ?? 30,
       zone: part.zone || "hero_body",
@@ -177,7 +176,7 @@ function buildCompositeNodeFromGenResult(res: any): VfxNode | null {
     y: 96,
     bypass: false,
     data: {
-      name: contract?.name || res.meta?.name || res.entry?.name || `复合主体 (${children.length}部件)`,
+      name: contract?.name || res.meta?.name || res.entry?.name || i18n.t("store.compositeName", { count: children.length }),
       groupId: res.groupId || compId,
       contract,
       transform: { ...DEFAULT_TRANSFORM },
@@ -187,6 +186,7 @@ function buildCompositeNodeFromGenResult(res: any): VfxNode | null {
 }
 
 export const PromptComposer: React.FC = () => {
+  const { t } = useTranslation();
   const tabs = useStudioStore(s => s.tabs);
   const activePath = useStudioStore(s => s.activePath);
   const leftDockOpen = useStudioStore(s => s.leftDockOpen);
@@ -302,7 +302,7 @@ export const PromptComposer: React.FC = () => {
           nodeId: d.editNodeId,
           asset: d.editAsset ? { ...d.editAsset, role: d.role || d.editAsset.role || null } : null,
           parentContract: d.parentContract || null,
-          label: d.label || "当前部件"
+          label: d.label || t("composer.editFallbackLabel")
         });
       } else {
         setEditTarget(null);
@@ -341,20 +341,20 @@ export const PromptComposer: React.FC = () => {
       const nid = (e as CustomEvent).detail?.nodeId;
       if (!nid) return;
       const st = useStudioStore.getState();
-      const tab = st.tabs.find(t => t.path === st.activePath);
+      const tab = st.tabs.find(tb => tb.path === st.activePath);
       const srcNode = tab?.file.graph.nodes.find(n => n.id === nid);
       if (!srcNode?.data?.assetId) {
-        showToast("当前节点未绑定生成资产源码，无法拆件");
+        showToast(t("composer.toastNoAssetToSplit"));
         return;
       }
       try {
-        showToast("正在拆分独立可控子部件...");
+        showToast(t("composer.toastSplitting"));
         const splitRes = await getHostBridge().splitGeneratedAsset?.({
           assetId: srcNode.data.assetId,
           baseName: srcNode.data?.name || srcNode.data.assetId
         });
         if (!splitRes?.ok || !Array.isArray(splitRes.parts) || !splitRes.parts.length) {
-          showToast("拆件未发现可拆分段落");
+          showToast(t("composer.toastNoSplitSections"));
           return;
         }
         await st.reloadGeneratedManifest({ rebake: false });
@@ -408,9 +408,10 @@ export const PromptComposer: React.FC = () => {
           }
         });
         if (spawnedIds.length) st.setSelection(spawnedIds);
-        showToast(`已拆分为 ${splitRes.parts.length} 个独立可控子部件`);
+        showToast(t("composer.toastSplitDone", { count: splitRes.parts.length }));
       } catch (err: any) {
-        showToast(`拆件失败: ${err.message}`);
+        console.error("[composer] split failed", err);
+        showToast(t("composer.toastSplitFailed"));
       }
     };
 
@@ -434,8 +435,8 @@ export const PromptComposer: React.FC = () => {
     } catch {}
   }, [referenceFidelity]);
 
-  const hasMentionInPrompt = useMemo(() => /@[\u4e00-\u9fa5A-Za-z0-9_-]+/.test(prompt), [prompt]);
-  const fidelityMeta = useMemo(() => describeFidelityTier(referenceFidelity), [referenceFidelity]);
+  const hasMentionInPrompt = useMemo(() => /@[一-龥A-Za-z0-9_-]+/.test(prompt), [prompt]);
+  const fidelityMeta = useMemo(() => describeFidelityTier(t, referenceFidelity), [t, referenceFidelity]);
 
   const mentionSuggestions = useMemo(() => {
     if (mentionQuery === null) return [];
@@ -443,11 +444,11 @@ export const PromptComposer: React.FC = () => {
     return (cards || [])
       .filter(c => {
         if (!q) return true;
-        const themeLabel = THEME_LABEL_MAP[c.themeCategory || ""] || "";
+        const themeLabel = t(`themes.${c.themeCategory || ""}.shortLabel`, { defaultValue: "" });
         return `${c.name} ${c.id} ${c.subCategory || ""} ${themeLabel} ${(c.triggers || []).join(" ")} ${(c.tags || []).join(" ")}`.toLowerCase().includes(q);
       })
       .slice(0, 12);
-  }, [cards, mentionQuery]);
+  }, [cards, mentionQuery, t]);
 
   const handlePromptChange = (val: string) => {
     setPrompt(val);
@@ -462,9 +463,9 @@ export const PromptComposer: React.FC = () => {
   };
 
   const runGeneration = async (opts?: { resumeThinking?: string; resumeCode?: string }) => {
-    const activeTab = tabs.find(t => t.path === activePath);
+    const activeTab = tabs.find(tab => tab.path === activePath);
     if (!activeTab) {
-      showToast("请先打开或新建一个特效工程");
+      showToast(t("composer.toastNeedProject"));
       return;
     }
     const cleanPrompt = prompt.trim();
@@ -481,12 +482,19 @@ export const PromptComposer: React.FC = () => {
 
     const effectiveTarget = (editTarget?.asset?.kind as CreateTargetKind) || createKind;
     setLogs([
-      `开始生成 [${effectiveTarget} · ${mode === "deep" ? "深度思考" : "快速直出"} · 相关性 ${referenceFidelity}% (${fidelityMeta.label}, temp=${fidelityMeta.temp})]: ${cleanPrompt}`
+      t("composer.logStart", {
+        target: effectiveTarget,
+        modeLabel: mode === "deep" ? t("composer.modeDeep") : t("composer.modeFast"),
+        fidelity: referenceFidelity,
+        label: fidelityMeta.label,
+        temp: fidelityMeta.temp,
+        prompt: cleanPrompt
+      })
     ]);
     setStageText(
       mode === "deep"
-        ? `深度模式（相关性 ${referenceFidelity}%·${fidelityMeta.label}）：正在启动流式思考与时空契约规划...`
-        : `快速模式（相关性 ${referenceFidelity}%·${fidelityMeta.label}）：正在极速规划时空契约与并发出码...`
+        ? t("composer.stageDeepStart", { fidelity: referenceFidelity, label: fidelityMeta.label })
+        : t("composer.stageFastStart", { fidelity: referenceFidelity, label: fidelityMeta.label })
     );
 
     if (mode === "deep") {
@@ -498,7 +506,7 @@ export const PromptComposer: React.FC = () => {
 
     try {
       const stActive = useStudioStore.getState();
-      const activeFile = stActive.tabs.find(t => t.path === stActive.activePath)?.file || null;
+      const activeFile = stActive.tabs.find(tb => tb.path === stActive.activePath)?.file || null;
       const stageSize = {
         width: Number(activeFile?.stage?.width) || 128,
         height: Number(activeFile?.stage?.height) || 128
@@ -581,8 +589,9 @@ export const PromptComposer: React.FC = () => {
 
       if (!res?.ok) {
         if (res?.resumeDraft) setResumeDraft(res.resumeDraft);
-        setStageText(res?.error || "生成失败");
-        showToast(res?.error || "生成失败");
+        console.warn("[composer] generation failed", res?.error);
+        setStageText(t("composer.generateFailed"));
+        showToast(t("composer.generateFailed"));
         return;
       }
 
@@ -664,11 +673,11 @@ export const PromptComposer: React.FC = () => {
           window.dispatchEvent(new CustomEvent("vfx-focus-node", { detail: { id: compNode.id, x: compNode.x, y: compNode.y, center: true } }));
           const partCount = (compNode.data?.children || []).length;
           const partialWarn = Array.isArray(res.partialErrors) && res.partialErrors.length
-            ? `（${res.partialErrors.length} 个辅助部件跳过，可在右侧检查器单独补绘）`
+            ? t("composer.partialWarn", { count: res.partialErrors.length })
             : "";
-          const palNote = linkedPalName ? ` · 已自动连线「${linkedPalName}」色板` : "";
-          setStageText(`已生成复合主体「${compNode.data.name}」（共 ${partCount} 部件，按时空契约有序拼合${palNote}）${partialWarn}`);
-          showToast(`已生成复合主体（${partCount} 部件${palNote}）`);
+          const palNote = linkedPalName ? t("composer.palNote", { name: linkedPalName }) : "";
+          setStageText(t("composer.stageCompositeDone", { name: compNode.data.name, count: partCount, palNote, partialWarn }));
+          showToast(t("composer.toastCompositeDone", { count: partCount, palNote }));
         }
       } else if (!editTarget && res.entry?.id) {
         const kind = res.targetKind || effectiveTarget;
@@ -700,18 +709,19 @@ export const PromptComposer: React.FC = () => {
           setSelection([spawnedId]);
           window.dispatchEvent(new CustomEvent("vfx-focus-node", { detail: { id: spawnedId, ...spawnedPos, center: true } }));
         }
-        setStageText(`生成完成 (${res.meta?.name || res.entry.name})`);
-        showToast(`已生成${kind === "trait" ? "特性" : "元素"}「${res.entry.name}」`);
+        setStageText(t("composer.stageGenDone", { name: res.meta?.name || res.entry.name }));
+        showToast(t("composer.toastGeneratedKind", { kind: kind === "trait" ? t("composer.traitKind") : t("composer.elementKind"), name: res.entry.name }));
       } else {
-        setStageText("局部修改已生效（已保持时空契约对齐，可一键撤销）");
-        showToast("局部修改已生效");
+        setStageText(t("composer.stageEditApplied"));
+        showToast(t("composer.toastEditApplied"));
       }
       setEditTarget(null);
     } catch (err: any) {
       if (err?.name === "AbortError") {
-        setStageText("已停止生成（已思考内容保留，可微调后继续）");
+        setStageText(t("composer.stageStopped"));
       } else {
-        setStageText(`失败: ${err.message}`);
+        console.error("[composer] generation error", err);
+        setStageText(t("composer.stageFailed"));
       }
     } finally {
       setRunning(false);
@@ -731,15 +741,16 @@ export const PromptComposer: React.FC = () => {
     return Math.round(Math.min(860, Math.max(600, 600 + extra)));
   }, [prompt]);
 
-  const activeKindMeta = CREATE_MODE_META.find(m => m.id === createKind) || CREATE_MODE_META[0];
+  const modeMeta = createModeMeta(t);
+  const activeKindMeta = modeMeta.find(m => m.id === createKind) || modeMeta[0];
 
   const formatPartStatusText = (p: PartProgressItem) => {
-    if (p.status === "queued") return "排队中";
-    if (p.status === "running") return p.chars > 0 ? `出码 ${(p.chars / 1000).toFixed(1)}k` : "生成中";
-    if (p.status === "sandbox") return "沙盒校验";
-    if (p.status === "retry") return `重试#${p.attempt}`;
-    if (p.status === "done") return "已完成";
-    return "失败";
+    if (p.status === "queued") return t("composer.statusQueued");
+    if (p.status === "running") return p.chars > 0 ? t("composer.statusCoding", { chars: (p.chars / 1000).toFixed(1) }) : t("composer.statusRunning");
+    if (p.status === "sandbox") return t("composer.statusSandbox");
+    if (p.status === "retry") return t("composer.statusRetry", { attempt: p.attempt });
+    if (p.status === "done") return t("composer.statusDone");
+    return t("composer.statusError");
   };
 
   if (!composerOpen) {
@@ -749,14 +760,14 @@ export const PromptComposer: React.FC = () => {
         className={`v2-composer-pill-closed ${leftDockOpen ? "with-left-dock" : ""}`}
         onClick={() => setComposerOpen(true)}
         onPointerDown={e => e.stopPropagation()}
-        title="点击或右键空白画布呼出 AI 特效生成胶囊"
+        title={t("composer.pillClosedTitle")}
       >
         {running ? (
           <Loader2 size={12} color="var(--accent-lime)" className="v2-spin" />
         ) : (
           <Sparkles size={12} color="var(--accent-lime)" />
         )}
-        <span>{running ? (stageText || "AI 正在后台生成...") : "AI 生成 · 右键空白画布呼出"}</span>
+        <span>{running ? (stageText || t("composer.pillRunningFallback")) : t("composer.pillIdle")}</span>
       </button>
     );
   }
@@ -775,12 +786,8 @@ export const PromptComposer: React.FC = () => {
       {mentionSuggestions.length > 0 && (
         <div className="v2-mention-popup v2-scroll">
           {mentionSuggestions.map(c => {
-            const phaseLabel =
-              c.phase === "anticipation" ? "起势"
-              : c.phase === "dissipation" ? "消散"
-              : c.phase === "composite" ? "复合"
-              : "过程";
-            const themeShort = THEME_LABEL_MAP[c.themeCategory || ""] || "";
+            const phaseLabel = t(`phases.${c.phase || "process"}.shortLabel`);
+            const themeShort = t(`themes.${c.themeCategory || ""}.shortLabel`, { defaultValue: "" });
             return (
               <div key={c.id} className="v2-mention-item" onClick={() => applyMention(c.triggers?.[0] || c.id)}>
                 <div>
@@ -809,20 +816,20 @@ export const PromptComposer: React.FC = () => {
                   onClick={() => setTraceTab("thinking")}
                 >
                   <Brain size={11} />
-                  <span>流式思考 ({thinkingText.length}字)</span>
+                  <span>{t("composer.traceThinking", { count: thinkingText.length })}</span>
                 </button>
               )}
               <button
                 className={`v2-btn sm ${traceTab === "code" ? "active" : ""}`}
                 onClick={() => setTraceTab("code")}
               >
-                生成代码
+                {t("composer.traceCode")}
               </button>
               <button
                 className={`v2-btn sm ${traceTab === "logs" ? "active" : ""}`}
                 onClick={() => setTraceTab("logs")}
               >
-                阶段日志
+                {t("composer.traceLogs")}
               </button>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -841,7 +848,7 @@ export const PromptComposer: React.FC = () => {
               value={thinkingText}
               readOnly={running}
               onChange={e => setThinkingText(e.target.value)}
-              placeholder="深度思考内容将实时流式输出在这里；可随时点击「立即出代码」，或停止后编辑思路并点击「基于已思考继续」..."
+              placeholder={t("composer.thinkingPlaceholder")}
             />
           )}
           {traceTab === "code" && (
@@ -849,7 +856,7 @@ export const PromptComposer: React.FC = () => {
               className="mono v2-scroll"
               style={{ height: 148, background: "var(--bg-input)", padding: 8, borderRadius: 6, fontSize: 10.5, overflow: "auto" }}
             >
-              {partialCode || "// 等待代码输出..."}
+              {partialCode || t("composer.waitingCode")}
             </pre>
           )}
           {traceTab === "logs" && (
@@ -872,8 +879,8 @@ export const PromptComposer: React.FC = () => {
         {/* Row 1: 3-Mode Creation Switcher + Edit Target Chip + Thinking Mode Toggle + Collapse */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <div className="v2-create-seg" role="group" aria-label="生成对象类型">
-              {CREATE_MODE_META.map(m => (
+            <div className="v2-create-seg" role="group" aria-label={t("composer.createAria")}>
+              {modeMeta.map(m => (
                 <button
                   key={m.id}
                   type="button"
@@ -882,7 +889,7 @@ export const PromptComposer: React.FC = () => {
                   onClick={() => setCreateKind(m.id)}
                 >
                   {m.icon}
-                  <span>创建{m.label}</span>
+                  <span>{t("composer.createWithLabel", { label: m.label })}</span>
                 </button>
               ))}
             </div>
@@ -890,8 +897,8 @@ export const PromptComposer: React.FC = () => {
             {editTarget && (
               <span className="v2-edit-target-pill">
                 <span>
-                  正在修改：{editTarget.label}
-                  {editTarget.parentContract ? "（已锁定父契约）" : ""}
+                  {t("composer.editingPrefix", { label: editTarget.label })}
+                  {editTarget.parentContract ? t("composer.parentContractLocked") : ""}
                 </span>
                 <button type="button" onClick={() => setEditTarget(null)}>
                   ×
@@ -901,23 +908,23 @@ export const PromptComposer: React.FC = () => {
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <div className="v2-create-seg" role="group" aria-label="推理模式">
+            <div className="v2-create-seg" role="group" aria-label={t("composer.modeAria")}>
               <button
                 type="button"
                 className={`v2-create-seg-btn ${mode === "fast" ? "active" : ""}`}
                 onClick={() => setMode("fast")}
-                title="快速直出：严格关闭模型思考，最高出图速度"
+                title={t("composer.fastHint")}
               >
-                快速
+                {t("composer.fastBtn")}
               </button>
               <button
                 type="button"
                 className={`v2-create-seg-btn ${mode === "deep" ? "active" : ""}`}
                 onClick={() => setMode("deep")}
-                title="深度模式：开启流式思考记录，保留完整高画质指令后并发出码"
+                title={t("composer.deepHint")}
               >
                 <Brain size={11} />
-                <span>深度思考</span>
+                <span>{t("composer.deepBtn")}</span>
               </button>
             </div>
 
@@ -926,7 +933,7 @@ export const PromptComposer: React.FC = () => {
                 className={`v2-btn icon sm ${customAudio ? "active" : ""}`}
                 style={{ borderRadius: 999 }}
                 onClick={() => setCustomAudio(a => !a)}
-                title={customAudio ? "主核部件定制物理音效（已开启，辅助部件走物理配方）" : "定制音效（已关闭）"}
+                title={customAudio ? t("composer.audioOnHint") : t("composer.audioOffHint")}
               >
                 <Volume2 size={12} />
               </button>
@@ -937,7 +944,7 @@ export const PromptComposer: React.FC = () => {
               className="v2-btn icon sm"
               style={{ borderRadius: 999 }}
               onClick={() => setComposerOpen(false)}
-              title="隐藏生成对话框（右键空白画布可随时弹出）"
+              title={t("composer.hideHint")}
             >
               <X size={12} />
             </button>
@@ -954,9 +961,9 @@ export const PromptComposer: React.FC = () => {
               type="button"
               className="v2-fidelity-end"
               onClick={() => setReferenceFidelity(15)}
-              title="切换至高创造性（15% · 自由原创）"
+              title={t("composer.creativeHint")}
             >
-              创造性
+              {t("composer.creativeBtn")}
             </button>
             <input
               type="range"
@@ -964,7 +971,7 @@ export const PromptComposer: React.FC = () => {
               max={100}
               step={5}
               value={referenceFidelity}
-              aria-label="创造性与参考相关性滑块"
+              aria-label={t("composer.fidelityAria")}
               className="v2-fidelity-slider"
               style={{ ["--fid-pct" as any]: `${referenceFidelity}%` }}
               onChange={e => setReferenceFidelity(Number(e.target.value))}
@@ -973,9 +980,9 @@ export const PromptComposer: React.FC = () => {
               type="button"
               className="v2-fidelity-end right"
               onClick={() => setReferenceFidelity(95)}
-              title="切换至高相关性（95% · 严格复刻参考卡）"
+              title={t("composer.relevanceHint")}
             >
-              相关性
+              {t("composer.relevanceBtn")}
             </button>
             <span className={`v2-fidelity-badge tier-${fidelityMeta.tier}`}>
               <span className="mono">{referenceFidelity}%</span>
@@ -1022,7 +1029,7 @@ export const PromptComposer: React.FC = () => {
               disabled={!prompt.trim()}
             >
               <Sparkles size={13} />
-              <span>生成</span>
+              <span>{t("composer.generateBtn")}</span>
             </button>
           ) : (
             <button
@@ -1030,7 +1037,7 @@ export const PromptComposer: React.FC = () => {
               onClick={() => abortRef.current?.abort()}
             >
               <Square size={12} />
-              <span>停止</span>
+              <span>{t("composer.stopBtn")}</span>
             </button>
           )}
         </div>
@@ -1064,7 +1071,7 @@ export const PromptComposer: React.FC = () => {
             <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, overflow: "hidden" }}>
               {running && <Loader2 size={11} className="v2-spin" style={{ flexShrink: 0, color: "var(--accent-lime)" }} />}
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {stageText || "已就绪"}
+                {stageText || t("composer.stageReady")}
               </span>
               {running && (
                 <span className="mono" style={{ flexShrink: 0, fontSize: 10.5, color: "var(--text-2)" }}>
@@ -1080,7 +1087,7 @@ export const PromptComposer: React.FC = () => {
                   onClick={() => getHostBridge().handoffGenerateJob(jobId)}
                 >
                   <FastForward size={11} />
-                  <span>立即出代码</span>
+                  <span>{t("composer.handoffBtn")}</span>
                 </button>
               )}
               {!running && mode === "deep" && (resumeDraft || thinkingText.trim()) && (
@@ -1090,11 +1097,11 @@ export const PromptComposer: React.FC = () => {
                   onClick={() => runGeneration({ resumeThinking: thinkingText || resumeDraft?.thinkingText })}
                 >
                   <RotateCcw size={11} />
-                  <span>基于已思考继续</span>
+                  <span>{t("composer.resumeBtn")}</span>
                 </button>
               )}
               <button className="v2-btn sm" style={{ height: 22 }} onClick={() => setTraceOpen(o => !o)}>
-                <span>{mode === "deep" ? "思考记录" : "详情"}</span>
+                <span>{mode === "deep" ? t("composer.traceToggleDeep") : t("composer.traceToggleFast")}</span>
                 {traceOpen ? <ChevronDown size={11} /> : <ChevronUp size={11} />}
               </button>
             </div>

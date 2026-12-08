@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from "react";
 import { Palette, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { generateMonotonicPalette } from "@sdk/assets/palettes/index.js";
 import { getHostBridge } from "@ui/bridge/index";
 import { useStudioStore } from "@ui/store/studio-store";
 
-const LEVEL_LABELS = ["L0 暗底", "L1 暗边", "L2 阴影", "L3 中调", "L4 主色", "L5 高光", "L6 热核"];
+const LEVEL_KEYS = ["l0", "l1", "l2", "l3", "l4", "l5", "l6"] as const;
 
 export const PaletteEditorModal: React.FC = () => {
+  const { t } = useTranslation();
+  const levelLabels = LEVEL_KEYS.map(k => t(`palette.levels.${k}`));
   const open = useStudioStore(s => s.paletteModalOpen);
   const setOpen = useStudioStore(s => s.setPaletteModalOpen);
   const tabs = useStudioStore(s => s.tabs);
@@ -18,7 +21,7 @@ export const PaletteEditorModal: React.FC = () => {
   const mutateActiveFile = useStudioStore(s => s.mutateActiveFile);
   const showToast = useStudioStore(s => s.showToast);
 
-  const [name, setName] = useState("自定义 7 阶色板");
+  const [name, setName] = useState(() => t("palette.defaultNameCustom"));
   const [baseHex, setBaseHex] = useState("#9eff00");
   const [colors, setColors] = useState<string[]>(() => generateMonotonicPalette("#9eff00"));
   const [saving, setSaving] = useState(false);
@@ -30,12 +33,12 @@ export const PaletteEditorModal: React.FC = () => {
     if (node?.type === "palette") {
       const existing = customPalettes.find((p: any) => p.id === node.data?.assetId);
       if (existing) {
-        setName(existing.name || "自定义色板");
+        setName(existing.name || t("palette.defaultName"));
         setColors([...existing.colors]);
         return;
       }
     }
-    setName("新霓虹色板");
+    setName(t("palette.newName"));
     setColors(generateMonotonicPalette(baseHex));
   }, [open]);
 
@@ -49,14 +52,14 @@ export const PaletteEditorModal: React.FC = () => {
   const handleSave = async () => {
     setSaving(true);
     try {
-      const cleanName = name.trim() || "自定义色板";
+      const cleanName = name.trim() || t("palette.defaultName");
       const id = `cpal_${Date.now().toString(36)}`;
       const newPal = {
         id,
         type: "palette",
         custom: true,
         name: cleanName,
-        description: "自定义 7 阶像素色板",
+        description: t("palette.customDescription"),
         colors: [...colors]
       };
       const nextCustom = [...customPalettes, newPal];
@@ -76,10 +79,11 @@ export const PaletteEditorModal: React.FC = () => {
           { pushUndo: true, rebake: "full" }
         );
       }
-      showToast(`已保存 7 阶色板「${cleanName}」`);
+      showToast(t("palette.toastSaved", { name: cleanName }));
       setOpen(false);
     } catch (err: any) {
-      showToast(`保存色板失败: ${err.message}`);
+      console.error("[palette] save failed", err);
+      showToast(t("palette.toastSaveFailed"));
     } finally {
       setSaving(false);
     }
@@ -91,7 +95,7 @@ export const PaletteEditorModal: React.FC = () => {
         <div className="v2-modal-head">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Palette size={15} color="var(--accent-lime)" />
-            <span style={{ fontWeight: 600 }}>自定义 7 阶像素色板</span>
+            <span style={{ fontWeight: 600 }}>{t("palette.title")}</span>
           </div>
           <button className="v2-icon-btn" onClick={() => setOpen(false)}>
             <X size={14} />
@@ -100,12 +104,12 @@ export const PaletteEditorModal: React.FC = () => {
 
         <div className="v2-modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div className="v2-field">
-            <label>色板名称</label>
+            <label>{t("palette.nameLabel")}</label>
             <input className="v2-input" value={name} onChange={e => setName(e.target.value)} />
           </div>
 
           <div className="v2-field">
-            <label>主色快选（自动推导亮度单调 L0~L6）</label>
+            <label>{t("palette.baseLabel")}</label>
             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <input
                 type="color"
@@ -120,7 +124,7 @@ export const PaletteEditorModal: React.FC = () => {
                 style={{ flex: 1 }}
               />
               <button className="v2-btn sm" onClick={() => regenerateFromBase(baseHex)}>
-                重算 7 阶
+                {t("palette.recalc")}
               </button>
             </div>
           </div>
@@ -138,22 +142,22 @@ export const PaletteEditorModal: React.FC = () => {
                   }}
                   style={{ width: "100%", height: 34, border: "1px solid var(--border-subtle)", borderRadius: 4, background: "transparent", cursor: "pointer" }}
                 />
-                <span style={{ fontSize: 10, color: "var(--text-3)" }}>{LEVEL_LABELS[i]}</span>
+                <span style={{ fontSize: 10, color: "var(--text-3)" }}>{levelLabels[i]}</span>
               </div>
             ))}
           </div>
 
           <div style={{ display: "flex", height: 18, borderRadius: 4, overflow: "hidden", border: "1px solid var(--border-subtle)" }}>
             {colors.map((hex, i) => (
-              <div key={i} style={{ flex: 1, background: hex }} title={`${LEVEL_LABELS[i]} ${hex}`} />
+              <div key={i} style={{ flex: 1, background: hex }} title={`${levelLabels[i]} ${hex}`} />
             ))}
           </div>
         </div>
 
         <div className="v2-modal-foot">
-          <button className="v2-btn" onClick={() => setOpen(false)}>取消</button>
+          <button className="v2-btn" onClick={() => setOpen(false)}>{t("common.cancel")}</button>
           <button className="v2-btn lime" onClick={handleSave} disabled={saving}>
-            {saving ? "保存中..." : "保存并应用色板"}
+            {saving ? t("common.saving") : t("palette.saveApply")}
           </button>
         </div>
       </div>

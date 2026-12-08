@@ -1,5 +1,6 @@
 import React, { useCallback, useRef } from "react";
 import { RotateCw } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { clamp } from "@sdk/core/math.js";
 import { normalizeTransform } from "@sdk/core/transform.js";
 import { findNodeOrChild, useStudioStore } from "@ui/store/studio-store";
@@ -22,6 +23,7 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
   stageW = 128,
   stageH = 128
 }) => {
+  const { t } = useTranslation();
   const tabs = useStudioStore(s => s.tabs);
   const activePath = useStudioStore(s => s.activePath);
   const activeCompositeChildId = useStudioStore(s => s.activeCompositeChildId);
@@ -169,7 +171,7 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
         style={{ cursor: "grab" }}
         onPointerDown={startDrag("rotate")}
       >
-        <title>拖拽旋转角度（按住 Shift 按 15° 吸附）</title>
+        <title>{t("gizmo.rotateHint")}</title>
       </circle>
 
       {/* Non-uniform squash/stretch side handles */}

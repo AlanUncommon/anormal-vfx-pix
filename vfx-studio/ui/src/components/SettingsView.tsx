@@ -14,21 +14,23 @@ import {
   Wifi,
   XCircle
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { getHostBridge } from "@ui/bridge/index";
+import { changeLanguage, SUPPORTED_LANGUAGES } from "@ui/i18n";
 import { useStudioStore } from "@ui/store/studio-store";
 
 const OPENAI_PRESETS = [
   { id: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
   { id: "deepseek", label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
   { id: "openrouter", label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4" },
-  { id: "siliconflow", label: "硅基流动", baseUrl: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen3-Coder-480B-A35B-Instruct" }
+  { id: "siliconflow", label: "SiliconFlow", baseUrl: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen3-Coder-480B-A35B-Instruct" }
 ];
 
 const ANTHROPIC_PRESETS = [
-  { id: "anthropic", label: "Anthropic 官方", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-20250514" },
+  { id: "anthropic", label: "Anthropic", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-20250514" },
   { id: "deepseek_ant", label: "DeepSeek", baseUrl: "https://api.deepseek.com/anthropic", model: "deepseek-chat" },
-  { id: "bigmodel", label: "智谱 BigModel", baseUrl: "https://open.bigmodel.cn/api/anthropic", model: "glm-4.6" },
-  { id: "custom_ant", label: "自定义中转", baseUrl: "", model: "claude-sonnet-4-20250514" }
+  { id: "bigmodel", label: "BigModel", baseUrl: "https://open.bigmodel.cn/api/anthropic", model: "glm-4.6" },
+  { id: "custom_ant", label: "Custom Relay", baseUrl: "", model: "claude-sonnet-4-20250514" }
 ];
 
 const CLI_CANDIDATES = [
@@ -38,6 +40,7 @@ const CLI_CANDIDATES = [
 ];
 
 export const SettingsView: React.FC = () => {
+  const { t, i18n } = useTranslation();
   const studioSettings = useStudioStore(s => s.studioSettings);
   const updateStudioSettings = useStudioStore(s => s.updateStudioSettings);
   const aiConfig = useStudioStore(s => s.aiConfig);
@@ -114,7 +117,7 @@ export const SettingsView: React.FC = () => {
     setScanningCli(true);
     try {
       await refreshAiConfig();
-      showToast("已完成本机 CLI 环境重新检测");
+      showToast(t("settings.toastCliRescanned"));
     } finally {
       setScanningCli(false);
     }
@@ -128,18 +131,20 @@ export const SettingsView: React.FC = () => {
       if (res?.ok) {
         setProbeResult({
           ok: true,
-          title: `连接成功 (${res.latencyMs || 0} ms)`,
-          detail: `通道：${res.model || res.provider || provider}${res.reply ? ` · 返回：${res.reply}` : ""}`
+          title: t("settings.probeOkTitle", { ms: res.latencyMs || 0 }),
+          detail: t("settings.probeChannel", { channel: res.model || res.provider || provider }) + (res.reply ? t("settings.probeReply", { reply: res.reply }) : "")
         });
       } else {
+        console.warn("[settings] probe failed", res?.error);
         setProbeResult({
           ok: false,
-          title: "连接测试失败",
-          detail: res?.error || "请检查网络、API Key 或本机 CLI 登录状态"
+          title: t("settings.probeFailTitle"),
+          detail: t("settings.probeFailHint")
         });
       }
     } catch (err: any) {
-      setProbeResult({ ok: false, title: "连接测试异常", detail: err.message });
+      console.error("[settings] probe error", err);
+      setProbeResult({ ok: false, title: t("settings.probeErrorTitle"), detail: t("settings.probeFailHint") });
     } finally {
       setTesting(false);
     }
@@ -150,9 +155,10 @@ export const SettingsView: React.FC = () => {
     try {
       await getHostBridge().saveAiConfig(buildAiDraft());
       await refreshAiConfig();
-      showToast("AI 通道配置已保存并生效");
+      showToast(t("settings.toastAiSaved"));
     } catch (err: any) {
-      showToast(`保存失败：${err.message}`);
+      console.error("[settings] save ai config failed", err);
+      showToast(t("settings.toastSaveFailed"));
     } finally {
       setSavingAi(false);
     }
@@ -163,15 +169,15 @@ export const SettingsView: React.FC = () => {
       exportDir: exportDir.trim(),
       alsoBrowserDownload: alsoDownload
     });
-    showToast(exportDir.trim() ? `导出目录已设为 ${exportDir.trim()}` : "已切换为默认浏览器下载");
+    showToast(exportDir.trim() ? t("settings.toastExportDirSet", { dir: exportDir.trim() }) : t("settings.toastDefaultDownload"));
   };
 
   return (
     <div className="v2-page-shell">
       <header className="v2-page-header">
         <div>
-          <h1 className="v2-page-title">工作台设置</h1>
-          <p className="v2-page-sub">集中管理界面主题、本地文件导出目录与 AI 模型/本机 CLI 通道。</p>
+          <h1 className="v2-page-title">{t("settings.pageTitle")}</h1>
+          <p className="v2-page-sub">{t("settings.pageSub")}</p>
         </div>
       </header>
 
@@ -181,8 +187,8 @@ export const SettingsView: React.FC = () => {
           <section className="v2-settings-card">
             <div className="v2-settings-card-head">
               <div>
-                <h2>外观主题</h2>
-                <p>在哑光酸橙暗色与高对比极简浅色之间一键切换，立即生效并持久化保存。</p>
+                <h2>{t("settings.themeTitle")}</h2>
+                <p>{t("settings.themeDesc")}</p>
               </div>
             </div>
 
@@ -200,10 +206,10 @@ export const SettingsView: React.FC = () => {
                 <div style={{ textAlign: "left", flex: 1 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
                     <Moon size={13} />
-                    <span>深色模式（默认）</span>
+                    <span>{t("settings.darkMode")}</span>
                   </div>
                   <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>
-                    哑光深灰画布 + 酸橙高对比聚焦，适合长时间审视像素高光
+                    {t("settings.darkDesc")}
                   </div>
                 </div>
                 {studioSettings.theme === "dark" && <Check size={15} color="var(--accent-lime)" />}
@@ -222,10 +228,10 @@ export const SettingsView: React.FC = () => {
                 <div style={{ textAlign: "left", flex: 1 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
                     <Sun size={13} />
-                    <span>浅色模式</span>
+                    <span>{t("settings.lightMode")}</span>
                   </div>
                   <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>
-                    明朗建筑感浅灰画布 + 森林绿强调色，日间办公清晰柔和
+                    {t("settings.lightDesc")}
                   </div>
                 </div>
                 {studioSettings.theme === "light" && <Check size={15} color="var(--accent-lime)" />}
@@ -233,30 +239,63 @@ export const SettingsView: React.FC = () => {
             </div>
           </section>
 
+          {/* ==================== SECTION 1.5: Interface Language ==================== */}
+          <section className="v2-settings-card">
+            <div className="v2-settings-card-head">
+              <div>
+                <h2>{t("settings.languageTitle")}</h2>
+                <p>{t("settings.languageDesc")}</p>
+              </div>
+            </div>
+            <div className="v2-theme-grid">
+              {SUPPORTED_LANGUAGES.map(lang => {
+                const active = (i18n.language || "en-US") === lang.id;
+                return (
+                  <button
+                    key={lang.id}
+                    type="button"
+                    className={`v2-theme-opt ${active ? "active" : ""}`}
+                    onClick={() => changeLanguage(lang.id)}
+                  >
+                    <div style={{ textAlign: "left", flex: 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+                        <span>{lang.label}</span>
+                      </div>
+                      <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>
+                        {lang.id === "en-US" ? t("settings.languageEnDesc") : t("settings.languageZhDesc")}
+                      </div>
+                    </div>
+                    {active && <Check size={15} color="var(--accent-lime)" />}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
           {/* ==================== SECTION 2: Export Directory ==================== */}
           <section className="v2-settings-card">
             <div className="v2-settings-card-head">
               <div>
-                <h2>导出位置</h2>
-                <p>配置 PNG 序列帧、WAV 物理音效、透明 MP4 与 MC 3D 资源包的默认落盘路径。</p>
+                <h2>{t("settings.exportTitle")}</h2>
+                <p>{t("settings.exportDesc")}</p>
               </div>
               <FolderOutput size={16} color="var(--accent-lime)" />
             </div>
 
             <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
               <div className="v2-field" style={{ flex: 1 }}>
-                <label>本地导出目录（可填写绝对路径，或相对于工作区的目录名，例如 exports）</label>
+                <label>{t("settings.exportDirLabel")}</label>
                 <input
                   className="v2-input mono"
                   style={{ height: 32 }}
                   value={exportDir}
                   onChange={e => setExportDir(e.target.value)}
-                  placeholder="留空则默认由浏览器下载；例如 /Users/yourname/Desktop/vfx-exports 或 exports"
+                  placeholder={t("settings.exportDirPlaceholder")}
                 />
               </div>
               <button className="v2-btn lime" style={{ height: 32 }} onClick={handleSaveExportSettings}>
                 <Save size={13} />
-                <span>保存导出路径</span>
+                <span>{t("settings.saveExportBtn")}</span>
               </button>
             </div>
 
@@ -266,7 +305,7 @@ export const SettingsView: React.FC = () => {
                 checked={alsoDownload}
                 onChange={e => setAlsoDownload(e.target.checked)}
               />
-              <span>写入本地导出目录的同时，也在浏览器中触发下载提示</span>
+              <span>{t("settings.alsoDownloadLabel")}</span>
             </label>
           </section>
 
@@ -274,8 +313,8 @@ export const SettingsView: React.FC = () => {
           <section className="v2-settings-card">
             <div className="v2-settings-card-head">
               <div>
-                <h2>AI 通道与本机 CLI 自动检测</h2>
-                <p>自动扫描本机安装的 Claude Code / Codex / Gemini CLI，也支持 OpenAI 与 Anthropic 兼容 API。</p>
+                <h2>{t("settings.aiTitle")}</h2>
+                <p>{t("settings.aiDesc")}</p>
               </div>
               <Cpu size={16} color="var(--accent-lime)" />
             </div>
@@ -283,20 +322,20 @@ export const SettingsView: React.FC = () => {
             {/* Provider Segmented Tabs */}
             <div className="v2-mode-seg" style={{ alignSelf: "flex-start" }}>
               {[
-                { id: "cli", label: "本机 CLI 环境" },
-                { id: "openai", label: "OpenAI 兼容 API" },
-                { id: "anthropic", label: "Anthropic 兼容 API" }
-              ].map(t => (
+                { id: "cli", label: t("settings.providerCli") },
+                { id: "openai", label: t("settings.providerOpenai") },
+                { id: "anthropic", label: t("settings.providerAnthropic") }
+              ].map(tab => (
                 <button
-                  key={t.id}
+                  key={tab.id}
                   type="button"
-                  className={`v2-mode-btn ${provider === t.id ? "active" : ""}`}
+                  className={`v2-mode-btn ${provider === tab.id ? "active" : ""}`}
                   onClick={() => {
-                    setProvider(t.id as any);
+                    setProvider(tab.id as any);
                     setProbeResult(null);
                   }}
                 >
-                  {t.label}
+                  {tab.label}
                 </button>
               ))}
             </div>
@@ -306,11 +345,11 @@ export const SettingsView: React.FC = () => {
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                   <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-2)" }}>
-                    本机 CLI 检测结果（已发现 {detectedClis.length} 个）
+                    {t("settings.cliDetected", { count: detectedClis.length })}
                   </span>
                   <button className="v2-btn sm" disabled={scanningCli} onClick={handleRescanCli}>
                     <RefreshCw size={12} />
-                    <span>{scanningCli ? "检测中..." : "重新检测环境"}</span>
+                    <span>{scanningCli ? t("settings.scanning") : t("settings.rescanBtn")}</span>
                   </button>
                 </div>
 
@@ -334,11 +373,11 @@ export const SettingsView: React.FC = () => {
                             <span>{cand.name}</span>
                           </span>
                           <span className={`v2-cli-status ${hit ? "ok" : ""}`}>
-                            {hit ? "已检测到" : "未安装"}
+                            {hit ? t("settings.detected") : t("settings.notInstalled")}
                           </span>
                         </div>
                         <div className="mono" style={{ fontSize: 10.5, color: "var(--text-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", width: "100%", textAlign: "left" }}>
-                          {hit ? hit.path : `未在 PATH 中找到 ${cand.cmd}`}
+                          {hit ? hit.path : t("settings.notInPath", { cmd: cand.cmd })}
                         </div>
                       </button>
                     );
@@ -349,36 +388,36 @@ export const SettingsView: React.FC = () => {
                   <div className="v2-settings-info-banner">
                     <CheckCircle2 size={14} color="var(--accent-lime)" style={{ flexShrink: 0 }} />
                     <span>
-                      已自动读取本机 `~/.claude/settings.json` 直连配置（通道：<strong className="mono">{claudeDirect.label}</strong>
+                      {t("settings.claudeBannerPre")}<strong className="mono">{claudeDirect.label}</strong>
                       {claudeDirect.endpoint ? (
                         <>
-                          ，端点：<span className="mono">{claudeDirect.endpoint}</span>
+                          {t("settings.claudeBannerEndpoint")}<span className="mono">{claudeDirect.endpoint}</span>
                         </>
                       ) : null}
-                      ），流式思考与生成将直接高速走 HTTPS 通道。
+                      {t("settings.claudeBannerPost")}
                     </span>
                   </div>
                 )}
 
                 <div className="v2-grid-2">
                   <div className="v2-field">
-                    <label>CLI 模型档位</label>
+                    <label>{t("settings.cliModelLabel")}</label>
                     <select className="v2-select" style={{ height: 32 }} value={cliModel} onChange={e => setCliModel(e.target.value)}>
-                      <option value="sonnet">sonnet（均衡推荐）</option>
-                      <option value="haiku">haiku（极速响应）</option>
-                      <option value="default">default（跟随本机 CLI 默认配置）</option>
+                      <option value="sonnet">{t("settings.cliModelSonnet")}</option>
+                      <option value="haiku">{t("settings.cliModelHaiku")}</option>
+                      <option value="default">{t("settings.cliModelDefault")}</option>
                     </select>
                   </div>
 
                   {cliTool === "codex" && (
                     <div className="v2-field">
-                      <label>Codex HTTP/SSE 自定义 provider（可选）</label>
+                      <label>{t("settings.codexProviderLabel")}</label>
                       <input
                         className="v2-input mono"
                         style={{ height: 32 }}
                         value={codexHttpProvider}
                         onChange={e => setCodexHttpProvider(e.target.value)}
-                        placeholder="如 custom（留空走 Codex 默认配置）"
+                        placeholder={t("settings.codexPlaceholder")}
                       />
                     </div>
                   )}
@@ -390,7 +429,7 @@ export const SettingsView: React.FC = () => {
             {provider === "openai" && (
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <span style={{ fontSize: 11, color: "var(--text-3)" }}>快捷端点预设：</span>
+                  <span style={{ fontSize: 11, color: "var(--text-3)" }}>{t("settings.quickPresets")}</span>
                   {OPENAI_PRESETS.map(p => (
                     <button
                       key={p.id}
@@ -441,7 +480,7 @@ export const SettingsView: React.FC = () => {
             {provider === "anthropic" && (
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <span style={{ fontSize: 11, color: "var(--text-3)" }}>快捷端点预设：</span>
+                  <span style={{ fontSize: 11, color: "var(--text-3)" }}>{t("settings.quickPresets")}</span>
                   {ANTHROPIC_PRESETS.map(p => (
                     <button
                       key={p.id}
@@ -524,11 +563,11 @@ export const SettingsView: React.FC = () => {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 4 }}>
               <button className="v2-btn" disabled={testing} onClick={handleTestConnection}>
                 <Wifi size={13} />
-                <span>{testing ? "测试连通性中..." : "测试 AI 连通性"}</span>
+                <span>{testing ? t("settings.testing") : t("settings.testBtn")}</span>
               </button>
               <button className="v2-btn lime" disabled={savingAi} onClick={handleSaveAi}>
                 <Save size={13} />
-                <span>{savingAi ? "保存中..." : "保存并启用 AI 配置"}</span>
+                <span>{savingAi ? t("common.saving") : t("settings.saveAiBtn")}</span>
               </button>
             </div>
           </section>

@@ -29,9 +29,11 @@
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "i18next": "^27.2.11",
     "lucide-react": "^0.500.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-i18next": "^18.0.3",
     "typescript": "^5.9.3",
     "vite": "^6.4.6",
     "zustand": "^5.1.0"

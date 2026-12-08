@@ -1,19 +1,21 @@
 import React from "react";
 import { Box, Layers, Settings, Sparkles } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { useStudioStore } from "@ui/store/studio-store";
 
 export const ActivityRail: React.FC = () => {
+  const { t } = useTranslation();
   const activeSection = useStudioStore(s => s.activeSection);
   const setActiveSection = useStudioStore(s => s.setActiveSection);
 
   const items: Array<{ id: "workbench" | "gallery" | "settings"; label: string; icon: React.ReactNode }> = [
-    { id: "workbench", label: "工作台", icon: <Layers size={18} /> },
-    { id: "gallery", label: "参考卡画廊", icon: <Sparkles size={18} /> },
-    { id: "settings", label: "设置", icon: <Settings size={18} /> }
+    { id: "workbench", label: t("nav.workbench"), icon: <Layers size={18} /> },
+    { id: "gallery", label: t("nav.gallery"), icon: <Sparkles size={18} /> },
+    { id: "settings", label: t("nav.settings"), icon: <Settings size={18} /> }
   ];
 
   return (
-    <nav className="v2-rail" aria-label="主导航">
+    <nav className="v2-rail" aria-label={t("nav.ariaMain")}>
       <div className="v2-rail-brand" title="Anormal VFX Studio">
         <span className="v2-brand-mark" style={{ width: 28, height: 28 }}>
           <Box size={15} strokeWidth={2.4} />
@@ -30,7 +32,7 @@ export const ActivityRail: React.FC = () => {
             title={it.label}
           >
             {it.icon}
-            <span className="v2-rail-lbl">{it.id === "workbench" ? "工作台" : "参考库"}</span>
+            <span className="v2-rail-lbl">{it.id === "workbench" ? t("nav.workbench") : t("nav.galleryShort")}</span>
           </button>
         ))}
       </div>
@@ -40,10 +42,10 @@ export const ActivityRail: React.FC = () => {
           type="button"
           className={`v2-rail-btn ${activeSection === "settings" ? "active" : ""}`}
           onClick={() => setActiveSection("settings")}
-          title="主题、导出目录与 AI 设置"
+          title={t("nav.settingsTitle")}
         >
           <Settings size={18} />
-          <span className="v2-rail-lbl">设置</span>
+          <span className="v2-rail-lbl">{t("nav.settings")}</span>
         </button>
       </div>
     </nav>
