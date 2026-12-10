@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "node vfx-studio/server.mjs",
-    "dev": "vite",
+    "dev": "node scripts/dev.mjs",
     "build": "vite build",
     "electron:dev": "electron-vite dev",
     "electron:build": "electron-vite build",

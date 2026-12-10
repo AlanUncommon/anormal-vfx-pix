@@ -22,6 +22,7 @@ import { getHostBridge } from "@ui/bridge/index";
 import i18n from "@ui/i18n";
 import { useStudioStore } from "@ui/store/studio-store";
 import { findSmartNodePosition } from "@ui/utils/node-layout.js";
+import { replaceProgressiveNodesWithComposite } from "@ui/utils/progressive-composite.js";
 import type { VfxNode } from "@ui/types/studio";
 
 const FIDELITY_STORAGE_KEY = "vfx_reference_fidelity_v1";
@@ -72,8 +73,9 @@ interface PartProgressItem {
   frameStart?: number;
   peakFrame?: number;
   frameEnd?: number;
-  status: "queued" | "running" | "sandbox" | "retry" | "done" | "error";
+  status: "queued" | "running" | "sandbox" | "retry" | "done" | "error" | "awaiting_user";
   chars: number;
+  maxChars?: number;
   attempt: number;
   reason?: string;
 }
@@ -118,6 +120,27 @@ function renderHighlightedPrompt(text: string, knownTriggers: Set<string>) {
   });
 }
 
+function buildGeneratedPartData(part: any, idx: number, groupId: string) {
+  return {
+    name: part.name || part.entry?.name || i18n.t("composer.partN", { n: idx + 1 }),
+    role: part.role || `part_${idx + 1}`,
+    zOrder: part.zOrder ?? 30,
+    zone: part.zone || "hero_body",
+    groupId,
+    assetId: part.entry?.id,
+    frameStart: part.frameStart ?? 0,
+    peakFrame: part.peakFrame,
+    frameEnd: part.frameEnd,
+    fitToWindow: part.fitToWindow !== false,
+    anchorRef: part.anchorRef || "center",
+    spatial: part.spatial || undefined,
+    localBox: part.localBox || undefined,
+    isPrimaryAudio: Boolean(part.isPrimaryAudio),
+    ...(part.audioMaterial ? { audioRecipe: { material: part.audioMaterial } } : {}),
+    transform: part.transform ? { ...DEFAULT_TRANSFORM, ...part.transform } : { ...DEFAULT_TRANSFORM }
+  };
+}
+
 function buildCompositeNodeFromGenResult(res: any): VfxNode | null {
   const parts: any[] = Array.isArray(res?.parts) && res.parts.length
     ? [...res.parts].sort((a, b) => (a.zOrder ?? 30) - (b.zOrder ?? 30))
@@ -149,24 +172,7 @@ function buildCompositeNodeFromGenResult(res: any): VfxNode | null {
     x: 0,
     y: 0,
     bypass: false,
-    data: {
-      name: part.name || part.entry?.name || i18n.t("composer.partN", { n: idx + 1 }),
-      role: part.role || `part_${idx + 1}`,
-      zOrder: part.zOrder ?? 30,
-      zone: part.zone || "hero_body",
-      groupId: res.groupId || compId,
-      assetId: part.entry?.id,
-      frameStart: part.frameStart ?? 0,
-      peakFrame: part.peakFrame,
-      frameEnd: part.frameEnd,
-      fitToWindow: part.fitToWindow !== false,
-      anchorRef: part.anchorRef || "center",
-      spatial: part.spatial || undefined,
-      localBox: part.localBox || undefined,
-      isPrimaryAudio: Boolean(part.isPrimaryAudio),
-      ...(part.audioMaterial ? { audioRecipe: { material: part.audioMaterial } } : {}),
-      transform: part.transform ? { ...DEFAULT_TRANSFORM, ...part.transform } : { ...DEFAULT_TRANSFORM }
-    }
+    data: buildGeneratedPartData(part, idx, res.groupId || compId)
   }));
 
   return {
@@ -220,7 +226,9 @@ export const PromptComposer: React.FC = () => {
   const [partialCode, setPartialCode] = useState("");
   const [partStatuses, setPartStatuses] = useState<Record<string, PartProgressItem>>({});
   const [traceOpen, setTraceOpen] = useState(false);
-  const [traceTab, setTraceTab] = useState<"thinking" | "code" | "logs">("thinking");
+  const [traceTab, setTraceTab] = useState<"thinking" | "code" | "logs" | "context">("thinking");
+  const [contextReports, setContextReports] = useState<any[]>([]);
+  const [selectedContextKey, setSelectedContextKey] = useState("");
   const [logs, setLogs] = useState<string[]>([]);
   const [resumeDraft, setResumeDraft] = useState<any | null>(null);
 
@@ -229,6 +237,7 @@ export const PromptComposer: React.FC = () => {
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const thinkingBoxRef = useRef<HTMLTextAreaElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const runSessionRef = useRef<any>(null);
 
   const knownTriggers = useMemo(() => {
     const set = new Set<string>();
@@ -437,6 +446,10 @@ export const PromptComposer: React.FC = () => {
 
   const hasMentionInPrompt = useMemo(() => /@[一-龥A-Za-z0-9_-]+/.test(prompt), [prompt]);
   const fidelityMeta = useMemo(() => describeFidelityTier(t, referenceFidelity), [t, referenceFidelity]);
+  const creativity = 100 - referenceFidelity;
+  const stage1Temp = (0.15 + creativity * 0.005).toFixed(2);
+  const stage2Temp = (0.15 + creativity * 0.007).toFixed(2);
+  const referenceBehavior = t(`composer.referenceBehavior_${fidelityMeta.tier}`);
 
   const mentionSuggestions = useMemo(() => {
     if (mentionQuery === null) return [];
@@ -462,13 +475,18 @@ export const PromptComposer: React.FC = () => {
     textareaRef.current?.focus({ preventScroll: true });
   };
 
-  const runGeneration = async (opts?: { resumeThinking?: string; resumeCode?: string }) => {
+  const runGeneration = async (opts?: { resumeThinking?: string; resumeCode?: string; retryPartId?: string; skipPartId?: string }) => {
     const activeTab = tabs.find(tab => tab.path === activePath);
     if (!activeTab) {
       showToast(t("composer.toastNeedProject"));
       return;
     }
-    const cleanPrompt = prompt.trim();
+    const isPartAction = Boolean(opts?.retryPartId || opts?.skipPartId);
+    const previousSession = isPartAction ? runSessionRef.current : null;
+    if (isPartAction && (!previousSession?.request || !previousSession?.result?.blueprint)) return;
+    const session = previousSession || { request: null, result: null, progressiveNodeIds: new Set<string>() };
+    if (!isPartAction) runSessionRef.current = session;
+    const cleanPrompt = String(session.request?.prompt || prompt).trim();
     if (!cleanPrompt) return;
 
     const ac = new AbortController();
@@ -476,18 +494,26 @@ export const PromptComposer: React.FC = () => {
     setRunning(true);
     setJobId(null);
     setResumeDraft(null);
-    setPartStatuses({});
-    if (!opts?.resumeThinking) setThinkingText("");
-    if (!opts?.resumeCode) setPartialCode("");
+    if (!isPartAction) setPartStatuses({});
+    if (!isPartAction) {
+      setContextReports([]);
+      setSelectedContextKey("");
+    }
+    if (!isPartAction && !opts?.resumeThinking) setThinkingText("");
+    if (!isPartAction && !opts?.resumeCode) setPartialCode("");
 
-    const effectiveTarget = (editTarget?.asset?.kind as CreateTargetKind) || createKind;
+    const effectiveTarget = (session.request?.targetKind || editTarget?.asset?.kind || createKind) as CreateTargetKind;
+    const generationPath = activeTab.path;
+    const progressiveNodeIds = session.progressiveNodeIds as Set<string>;
+    const handledReadyEvents = new Set<string>();
+    let partReadyChain: Promise<void> = Promise.resolve();
     setLogs([
       t("composer.logStart", {
         target: effectiveTarget,
         modeLabel: mode === "deep" ? t("composer.modeDeep") : t("composer.modeFast"),
         fidelity: referenceFidelity,
         label: fidelityMeta.label,
-        temp: fidelityMeta.temp,
+        temp: stage2Temp,
         prompt: cleanPrompt
       })
     ]);
@@ -511,22 +537,40 @@ export const PromptComposer: React.FC = () => {
         width: Number(activeFile?.stage?.width) || 128,
         height: Number(activeFile?.stage?.height) || 128
       };
+      const basePayload: Record<string, any> = {
+        targetKind: effectiveTarget,
+        prompt: cleanPrompt,
+        mode,
+        customAudio: effectiveTarget === "body" ? customAudio : false,
+        referenceFidelity,
+        creativity,
+        stageSize,
+        confirmBlueprint: false,
+        editAsset: editTarget?.asset || null,
+        parentContract: editTarget?.parentContract || null,
+        resumeThinking: opts?.resumeThinking || "",
+        resumeCode: opts?.resumeCode || ""
+      };
+      const requestPayload = isPartAction ? {
+        ...session.request,
+        approvedBlueprint: session.result.blueprint,
+        existingParts: session.result.parts || [],
+        pendingPartIds: session.result.pendingParts || [],
+        avoidLaneIds: session.result.failedLanes || [],
+        retryPartIds: opts?.retryPartId ? [opts.retryPartId] : [],
+        skipPartIds: [...new Set([...(session.result.skippedParts || []), ...(opts?.skipPartId ? [opts.skipPartId] : [])])],
+        resumeThinking: thinkingText || session.request.resumeThinking || "",
+        resumeCode: ""
+      } : basePayload;
+      session.request = requestPayload;
       const res = await getHostBridge().generateAssetStream(
-        {
-          targetKind: effectiveTarget,
-          prompt: cleanPrompt,
-          mode,
-          customAudio: effectiveTarget === "body" ? customAudio : false,
-          referenceFidelity,
-          stageSize,
-          confirmBlueprint: false,
-          editAsset: editTarget?.asset || null,
-          parentContract: editTarget?.parentContract || null,
-          resumeThinking: opts?.resumeThinking || "",
-          resumeCode: opts?.resumeCode || ""
-        },
+        requestPayload,
         ev => {
-          if (ev.type === "meta") {
+          if (ev.type === "context_report") {
+            const report = { ...ev, _key: ev.eventId || `${ev.reportId || "report"}:${Date.now()}` };
+            setContextReports(prev => [...prev.slice(-39), report]);
+            setSelectedContextKey(report._key);
+          } else if (ev.type === "meta") {
             if (ev.jobId) setJobId(ev.jobId);
             if (ev.model) setModelLabel(ev.model);
           } else if (ev.type === "blueprint" && ev.blueprint) {
@@ -552,6 +596,36 @@ export const PromptComposer: React.FC = () => {
               }
               setPartStatuses(initMap);
             }
+          } else if (ev.type === "part_ready" && ev.part && ev.partId) {
+            const eventKey = ev.eventId || `${ev.runId || "run"}:${ev.partId}`;
+            if (handledReadyEvents.has(eventKey) || editTarget) return;
+            handledReadyEvents.add(eventKey);
+            partReadyChain = partReadyChain.then(async () => {
+              await reloadGeneratedManifest({ rebake: false });
+              const st = useStudioStore.getState();
+              if (st.activePath !== generationPath) return;
+              const safeRun = String(ev.runId || "run").replace(/[^a-z0-9_-]/gi, "_");
+              const safePart = String(ev.partId).replace(/[^a-z0-9_-]/gi, "_");
+              const nodeId = `genpart_${safeRun}_${safePart}`;
+              st.mutateActiveFile(f => {
+                if (f.graph.nodes.some(n => n.id === nodeId)) return;
+                const slot = findSmartNodePosition(f.graph.nodes, f.graph.wires, "body", { workspaceMode: st.workspaceMode });
+                f.graph.nodes.push({
+                  id: nodeId,
+                  type: "body",
+                  x: slot.x,
+                  y: slot.y,
+                  bypass: false,
+                  data: {
+                    ...buildGeneratedPartData(ev.part, progressiveNodeIds.size, ev.runId || safeRun),
+                    generationRunId: ev.runId,
+                    generationPartId: ev.partId,
+                    contractHash: ev.contractHash
+                  }
+                });
+                progressiveNodeIds.add(nodeId);
+              }, { pushUndo: false });
+            }).catch(err => console.error("[composer] progressive part spawn failed", err));
           } else if (ev.type === "part_status" && ev.partId) {
             setPartStatuses(prev => {
               const old = prev[ev.partId!];
@@ -566,6 +640,7 @@ export const PromptComposer: React.FC = () => {
                   frameEnd: ev.frameEnd ?? old?.frameEnd,
                   status: ev.status || old?.status || "running",
                   chars: ev.chars ?? old?.chars ?? 0,
+                  maxChars: ev.maxChars ?? old?.maxChars,
                   attempt: ev.attempt ?? old?.attempt ?? 1,
                   reason: ev.reason
                 }
@@ -587,6 +662,7 @@ export const PromptComposer: React.FC = () => {
         ac.signal
       );
 
+      await partReadyChain;
       if (!res?.ok) {
         if (res?.resumeDraft) setResumeDraft(res.resumeDraft);
         console.warn("[composer] generation failed", res?.error);
@@ -594,6 +670,13 @@ export const PromptComposer: React.FC = () => {
         showToast(t("composer.generateFailed"));
         return;
       }
+
+      if (res?.awaitingUser) {
+        session.result = res;
+        setStageText(t("composer.stageAwaitingUser", { count: res.pendingParts?.length || 0 }));
+        return;
+      }
+      session.result = res;
 
       const willMutateGraph = Boolean(!editTarget && (res.targetKind === "body" || Array.isArray(res.parts) || res.entry?.id));
       await reloadGeneratedManifest({ rebake: !willMutateGraph });
@@ -623,10 +706,14 @@ export const PromptComposer: React.FC = () => {
           }
 
           mutateActiveFile(f => {
-            const slot = findSmartNodePosition(f.graph.nodes, f.graph.wires, "composite", { workspaceMode: wsMode });
-            compNode.x = slot.x;
-            compNode.y = slot.y;
-            f.graph.nodes.push(compNode);
+            // Atomic handoff: remove only this run's progressive nodes, then insert
+            // the deterministic composite in the same graph transaction.
+            replaceProgressiveNodesWithComposite(
+              f,
+              progressiveNodeIds,
+              compNode,
+              (nodes, wires) => findSmartNodePosition(nodes, wires, "composite", { workspaceMode: wsMode })
+            );
 
             // Auto-expand project frame budget when contract totalFrames exceeds current playback frames (prevents tail clipping)
             const contractFrames = Number(contract?.totalFrames || 0);
@@ -735,6 +822,8 @@ export const PromptComposer: React.FC = () => {
     [partStatuses]
   );
 
+  const selectedContextReport = contextReports.find(report => report._key === selectedContextKey) || contextReports[contextReports.length - 1] || null;
+
   const dynamicWidth = useMemo(() => {
     const lineCount = prompt.split("\n").length;
     const extra = Math.max(0, prompt.length - 30) * 4.5 + (lineCount > 1 ? 130 : 0);
@@ -746,10 +835,14 @@ export const PromptComposer: React.FC = () => {
 
   const formatPartStatusText = (p: PartProgressItem) => {
     if (p.status === "queued") return t("composer.statusQueued");
-    if (p.status === "running") return p.chars > 0 ? t("composer.statusCoding", { chars: (p.chars / 1000).toFixed(1) }) : t("composer.statusRunning");
+    if (p.status === "running") {
+      const coding = p.chars > 0 ? t("composer.statusCoding", { chars: (p.chars / 1000).toFixed(1) }) : t("composer.statusRunning");
+      return p.maxChars ? `${coding} / ${(p.maxChars / 1000).toFixed(1)}k` : coding;
+    }
     if (p.status === "sandbox") return t("composer.statusSandbox");
     if (p.status === "retry") return t("composer.statusRetry", { attempt: p.attempt });
     if (p.status === "done") return t("composer.statusDone");
+    if (p.status === "awaiting_user") return t("composer.statusAwaitingUser");
     return t("composer.statusError");
   };
 
@@ -826,6 +919,12 @@ export const PromptComposer: React.FC = () => {
                 {t("composer.traceCode")}
               </button>
               <button
+                className={`v2-btn sm ${traceTab === "context" ? "active" : ""}`}
+                onClick={() => setTraceTab("context")}
+              >
+                {t("composer.traceContext", { count: contextReports.length })}
+              </button>
+              <button
                 className={`v2-btn sm ${traceTab === "logs" ? "active" : ""}`}
                 onClick={() => setTraceTab("logs")}
               >
@@ -858,6 +957,54 @@ export const PromptComposer: React.FC = () => {
             >
               {partialCode || t("composer.waitingCode")}
             </pre>
+          )}
+          {traceTab === "context" && (
+            <div className="v2-scroll" style={{ height: 280, overflow: "auto", background: "var(--bg-input)", padding: 8, borderRadius: 6, fontSize: 10.5 }}>
+              {!selectedContextReport ? (
+                <span style={{ color: "var(--text-3)" }}>{t("composer.contextEmpty")}</span>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                  <select className="v2-select" value={selectedContextReport._key} onChange={e => setSelectedContextKey(e.target.value)}>
+                    {contextReports.map(report => (
+                      <option key={report._key} value={report._key}>
+                        {report.phase || "context"} · {report.partName || report.partId || "global"} · #{report.attempt || 1} · {report.laneLabel || "primary"}
+                      </option>
+                    ))}
+                  </select>
+                  <div style={{ color: "var(--text-2)" }}>
+                    {t("composer.contextTokens", {
+                      used: selectedContextReport.tokenReport?.used ?? 0,
+                      budget: selectedContextReport.tokenReport?.budget ?? 0
+                    })}
+                    {selectedContextReport.laneLabel ? ` · ${selectedContextReport.laneLabel}` : ""}
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                    {(selectedContextReport.matchedCards || []).map((card: any) => (
+                      <span key={`${card.id}:${card.level}`} className="v2-mention-chip matched">
+                        @{card.name || card.id} [{card.level}]{card.bound ? " → part" : ""}
+                      </span>
+                    ))}
+                    {!(selectedContextReport.matchedCards || []).length && <span style={{ color: "var(--text-3)" }}>{t("composer.contextNoCards")}</span>}
+                  </div>
+                  {selectedContextReport.previousError && (
+                    <div style={{ color: "var(--danger)", whiteSpace: "pre-wrap" }}>{selectedContextReport.previousError}</div>
+                  )}
+                  <pre className="mono" style={{ margin: 0, whiteSpace: "pre-wrap", color: "var(--text-3)" }}>
+                    {JSON.stringify(selectedContextReport.parameters || {}, null, 2)}
+                  </pre>
+                  <details>
+                    <summary>{t("composer.contextSystem")}</summary>
+                    <pre className="mono" style={{ maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", color: "var(--text-2)" }}>{selectedContextReport.systemPrompt || ""}</pre>
+                  </details>
+                  {(selectedContextReport.messages || []).map((message: any, index: number) => (
+                    <details key={index} open={index === (selectedContextReport.messages || []).length - 1}>
+                      <summary>{message.role} · {message.content?.length || 0} chars</summary>
+                      <pre className="mono" style={{ maxHeight: 220, overflow: "auto", whiteSpace: "pre-wrap", color: "var(--text-2)" }}>{message.content}</pre>
+                    </details>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
           {traceTab === "logs" && (
             <div
@@ -951,18 +1098,13 @@ export const PromptComposer: React.FC = () => {
           </div>
         </div>
 
-        {/* Row 1.5: Compact Frosted-Glass Creativity <-> Relevance Slider */}
+        {/* One semantic axis: original creation <-> strict reference */}
         {!editTarget && (
           <div
             className={`v2-fidelity-bar tier-${fidelityMeta.tier} ${hasMentionInPrompt ? "has-mention" : ""}`}
-            title={fidelityMeta.hint}
+            title={`${fidelityMeta.hint} · ${referenceBehavior} · ${t("composer.creativityEffective", { stage1: stage1Temp, stage2: stage2Temp })}`}
           >
-            <button
-              type="button"
-              className="v2-fidelity-end"
-              onClick={() => setReferenceFidelity(15)}
-              title={t("composer.creativeHint")}
-            >
+            <button type="button" className="v2-fidelity-end" onClick={() => setReferenceFidelity(15)} title={t("composer.weakReferenceHint")}>
               {t("composer.creativeBtn")}
             </button>
             <input
@@ -976,17 +1118,12 @@ export const PromptComposer: React.FC = () => {
               style={{ ["--fid-pct" as any]: `${referenceFidelity}%` }}
               onChange={e => setReferenceFidelity(Number(e.target.value))}
             />
-            <button
-              type="button"
-              className="v2-fidelity-end right"
-              onClick={() => setReferenceFidelity(95)}
-              title={t("composer.relevanceHint")}
-            >
+            <button type="button" className="v2-fidelity-end right" onClick={() => setReferenceFidelity(95)} title={t("composer.relevanceHint")}>
               {t("composer.relevanceBtn")}
             </button>
-            <span className={`v2-fidelity-badge tier-${fidelityMeta.tier}`}>
+            <span className={`v2-fidelity-badge tier-${fidelityMeta.tier}`} title={referenceBehavior}>
               <span className="mono">{referenceFidelity}%</span>
-              <span>{fidelityMeta.label}</span>
+              <span>{fidelityMeta.label} · T{stage2Temp}</span>
             </span>
           </div>
         )}
@@ -1049,7 +1186,7 @@ export const PromptComposer: React.FC = () => {
               <div key={p.partId} className={`v2-part-pill ${p.status}`} title={p.reason || `${p.partName} (Z=${p.zOrder})`}>
                 {p.status === "done" ? (
                   <CheckCircle2 size={11} />
-                ) : p.status === "error" ? (
+                ) : (p.status === "error" || p.status === "awaiting_user") ? (
                   <AlertCircle size={11} />
                 ) : (
                   <Loader2 size={11} className={p.status !== "queued" ? "v2-spin" : ""} />
@@ -1060,6 +1197,28 @@ export const PromptComposer: React.FC = () => {
                   <span className="mono" style={{ opacity: 0.65 }}>f{p.frameStart}-{p.frameEnd}</span>
                 )}
                 <span className="v2-part-pill-st">{formatPartStatusText(p)}</span>
+                {(p.status === "error" || p.status === "awaiting_user") && !running && (
+                  <span style={{ display: "inline-flex", gap: 3 }}>
+                    <button
+                      type="button"
+                      className="v2-btn sm lime"
+                      style={{ height: 20, padding: 2 }}
+                      title={t("composer.retryPartTitle")}
+                      onClick={e => { e.stopPropagation(); runGeneration({ retryPartId: p.partId }); }}
+                    >
+                      <RotateCcw size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      className="v2-btn sm"
+                      style={{ height: 20, padding: 2 }}
+                      title={t("composer.skipPartTitle")}
+                      onClick={e => { e.stopPropagation(); runGeneration({ skipPartId: p.partId }); }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                )}
               </div>
             ))}
           </div>

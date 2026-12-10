@@ -63,6 +63,10 @@ export const SettingsView: React.FC = () => {
   const [anthropicApiKey, setAnthropicApiKey] = useState("");
   const [anthropicModel, setAnthropicModel] = useState("claude-sonnet-4-20250514");
   const [anthropicVersion, setAnthropicVersion] = useState("2023-06-01");
+  const [maxThinkingChars, setMaxThinkingChars] = useState(0);
+  const [maxThinkingSec, setMaxThinkingSec] = useState(0);
+  const [partConcurrency, setPartConcurrency] = useState(0);
+  const [maxPartCodeChars, setMaxPartCodeChars] = useState(8000);
   const [showOaiKey, setShowOaiKey] = useState(false);
   const [showAntKey, setShowAntKey] = useState(false);
 
@@ -94,6 +98,10 @@ export const SettingsView: React.FC = () => {
     setAnthropicApiKey(aiConfig.anthropicApiKey || "");
     setAnthropicModel(aiConfig.anthropicModel || "claude-sonnet-4-20250514");
     setAnthropicVersion(aiConfig.anthropicVersion || "2023-06-01");
+    setMaxThinkingChars(Math.max(0, Number(aiConfig.maxThinkingChars) || 0));
+    setMaxThinkingSec(Math.max(0, Math.round((Number(aiConfig.maxThinkingMs) || 0) / 1000)));
+    setPartConcurrency(Math.max(0, Number(aiConfig.partConcurrency) || 0));
+    setMaxPartCodeChars(Math.max(2000, Math.min(24000, Number(aiConfig.maxPartCodeChars) || 8000)));
   }, [aiConfig]);
 
   const detectedClis: Array<{ id: string; path: string }> = Array.isArray(aiConfig?.detectedClis) ? aiConfig.detectedClis : [];
@@ -110,7 +118,11 @@ export const SettingsView: React.FC = () => {
     anthropicBaseUrl: anthropicBaseUrl.trim(),
     anthropicApiKey: anthropicApiKey.trim(),
     anthropicModel: anthropicModel.trim(),
-    anthropicVersion: anthropicVersion.trim() || "2023-06-01"
+    anthropicVersion: anthropicVersion.trim() || "2023-06-01",
+    maxThinkingChars: Math.max(0, Math.round(Number(maxThinkingChars) || 0)),
+    maxThinkingMs: Math.max(0, Math.round(Number(maxThinkingSec) || 0) * 1000),
+    partConcurrency: Math.max(0, Math.round(Number(partConcurrency) || 0)),
+    maxPartCodeChars: Math.max(2000, Math.min(24000, Math.round(Number(maxPartCodeChars) || 8000)))
   });
 
   const handleRescanCli = async () => {
@@ -548,6 +560,66 @@ export const SettingsView: React.FC = () => {
                 </div>
               </div>
             )}
+
+            {/* Generation Tuning: thinking budget & part concurrency (applies to all channels) */}
+            <div className="v2-grid-2" style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 10 }}>
+              <div className="v2-field">
+                <label>{t("settings.maxThinkingCharsLabel")}</label>
+                <input
+                  type="number"
+                  className="v2-input mono"
+                  style={{ height: 32 }}
+                  min={0}
+                  step={500}
+                  value={maxThinkingChars}
+                  onChange={e => setMaxThinkingChars(Math.max(0, Number(e.target.value) || 0))}
+                />
+                <span style={{ fontSize: 10.5, color: "var(--text-3)" }}>{t("settings.maxThinkingCharsHint")}</span>
+              </div>
+              <div className="v2-field">
+                <label>{t("settings.maxThinkingSecLabel")}</label>
+                <input
+                  type="number"
+                  className="v2-input mono"
+                  style={{ height: 32 }}
+                  min={0}
+                  step={5}
+                  value={maxThinkingSec}
+                  onChange={e => setMaxThinkingSec(Math.max(0, Number(e.target.value) || 0))}
+                />
+                <span style={{ fontSize: 10.5, color: "var(--text-3)" }}>{t("settings.maxThinkingSecHint")}</span>
+              </div>
+            </div>
+            <div className="v2-grid-2">
+              <div className="v2-field">
+                <label>{t("settings.partConcurrencyLabel")}</label>
+                <input
+                  type="number"
+                  className="v2-input mono"
+                  style={{ height: 32 }}
+                  min={0}
+                  max={8}
+                  step={1}
+                  value={partConcurrency}
+                  onChange={e => setPartConcurrency(Math.max(0, Math.min(8, Number(e.target.value) || 0)))}
+                />
+                <span style={{ fontSize: 10.5, color: "var(--text-3)" }}>{t("settings.partConcurrencyHint")}</span>
+              </div>
+              <div className="v2-field">
+                <label>{t("settings.maxPartCodeCharsLabel")}</label>
+                <input
+                  type="number"
+                  className="v2-input mono"
+                  style={{ height: 32 }}
+                  min={2000}
+                  max={24000}
+                  step={500}
+                  value={maxPartCodeChars}
+                  onChange={e => setMaxPartCodeChars(Math.max(2000, Math.min(24000, Number(e.target.value) || 8000)))}
+                />
+                <span style={{ fontSize: 10.5, color: "var(--text-3)" }}>{t("settings.maxPartCodeCharsHint")}</span>
+              </div>
+            </div>
 
             {/* Connectivity Test Banner */}
             {probeResult && (

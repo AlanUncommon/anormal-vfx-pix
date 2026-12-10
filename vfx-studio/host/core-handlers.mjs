@@ -637,6 +637,10 @@ export function createStudioHostHandlers({ studioDir, projectsDir, templatesDir 
       const customAudio = Boolean(body?.customAudio);
       const rawFid = Number(body?.referenceFidelity);
       const referenceFidelity = Number.isFinite(rawFid) ? Math.max(0, Math.min(100, Math.round(rawFid))) : 70;
+      const rawCreativity = Number(body?.creativity);
+      const creativity = body?.creativity === null || body?.creativity === undefined || !Number.isFinite(rawCreativity)
+        ? null
+        : Math.max(0, Math.min(100, Math.round(rawCreativity)));
       const clampDim = (raw) => {
         const n = Number(raw);
         if (!Number.isFinite(n) || n <= 0) return 128;
@@ -666,7 +670,7 @@ export function createStudioHostHandlers({ studioDir, projectsDir, templatesDir 
 
       let modelLabel = "";
       try { modelLabel = activeModelLabel(readAiConfig(), mode); } catch {}
-      onEvent?.({ type: "meta", jobId, mode, targetKind, referenceFidelity, model: modelLabel });
+      onEvent?.({ type: "meta", jobId, mode, targetKind, referenceFidelity, creativity, model: modelLabel });
 
       const promise = (async () => {
         try {
@@ -676,6 +680,7 @@ export function createStudioHostHandlers({ studioDir, projectsDir, templatesDir 
             mode,
             customAudio,
             referenceFidelity,
+            creativity,
             stageSize,
             editAsset,
             sketchContext,
@@ -683,6 +688,11 @@ export function createStudioHostHandlers({ studioDir, projectsDir, templatesDir 
             multiPart: body?.multiPart !== false,
             confirmBlueprint: Boolean(body?.confirmBlueprint),
             approvedBlueprint: body?.approvedBlueprint || null,
+            existingParts: Array.isArray(body?.existingParts) ? body.existingParts : [],
+            retryPartIds: Array.isArray(body?.retryPartIds) ? body.retryPartIds : [],
+            skipPartIds: Array.isArray(body?.skipPartIds) ? body.skipPartIds : [],
+            pendingPartIds: Array.isArray(body?.pendingPartIds) ? body.pendingPartIds : [],
+            avoidLaneIds: Array.isArray(body?.avoidLaneIds) ? body.avoidLaneIds : [],
             parentContract: body?.parentContract || null,
             explicitCardIds: Array.isArray(body?.explicitCardIds) ? body.explicitCardIds : [],
             resumeThinking,

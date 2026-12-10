@@ -12,6 +12,7 @@ export const CardEcosystemModal: React.FC = () => {
   const tabs = useStudioStore(s => s.tabs);
   const activePath = useStudioStore(s => s.activePath);
   const selectedNodeIds = useStudioStore(s => s.selectedNodeIds);
+  const activeCompositeChildId = useStudioStore(s => s.activeCompositeChildId);
   const cards = useStudioStore(s => s.cards);
   const refreshCards = useStudioStore(s => s.refreshCards);
   const showToast = useStudioStore(s => s.showToast);
@@ -27,6 +28,7 @@ export const CardEcosystemModal: React.FC = () => {
   const [notesOpen, setNotesOpen] = useState(false);
   const [designCot, setDesignCot] = useState("");
   const [sourceCode, setSourceCode] = useState("");
+  const [saveTargetNode, setSaveTargetNode] = useState<any | null>(null);
 
   // Smart paste import state
   const [pasteText, setPasteText] = useState("");
@@ -44,9 +46,18 @@ export const CardEcosystemModal: React.FC = () => {
       if (m === "save") {
         const active = tabs.find(tab => tab.path === activePath);
         const selNodes = active?.file.graph.nodes.filter(n => selectedNodeIds.includes(n.id)) || [];
-        const baseName = d.presetName || selNodes[0]?.data?.name || active?.file.name || t("cards.customStyle");
+        const selectedTop = selNodes[0] || null;
+        const activeChild = selectedTop?.type === "composite" && activeCompositeChildId
+          ? (selectedTop.data?.children || []).find((child: any) => child.id === activeCompositeChildId) || null
+          : null;
+        const targetNode = d.targetNode || activeChild || (d.assetId ? {
+          type: "body",
+          data: { name: d.presetName, assetId: d.assetId, role: d.role || "body_part" }
+        } : (selNodes.length === 1 ? selectedTop : null));
+        const baseName = d.presetName || targetNode?.data?.name || active?.file.name || t("cards.customStyle");
+        setSaveTargetNode(targetNode);
         setCardName(baseName);
-        setCardPhase(selNodes.some(n => n.type === "composite") ? "composite" : "process");
+        setCardPhase(targetNode?.type === "composite" || (!targetNode && selNodes.some(n => n.type === "composite")) ? "composite" : "process");
         setTriggersStr(baseName.replace(/\s+/g, "").slice(0, 10));
         setDesignCot(d.designCot || "");
         setSourceCode(d.sourceCode || "");
@@ -63,7 +74,7 @@ export const CardEcosystemModal: React.FC = () => {
     };
     window.addEventListener("vfx-open-card-modal", onOpen);
     return () => window.removeEventListener("vfx-open-card-modal", onOpen);
-  }, [tabs, activePath, selectedNodeIds, t]);
+  }, [tabs, activePath, selectedNodeIds, activeCompositeChildId, t]);
 
   if (!open) return null;
 
@@ -98,7 +109,9 @@ export const CardEcosystemModal: React.FC = () => {
       const selNodes = active?.file.graph.nodes.filter(n => selectedNodeIds.includes(n.id)) || [];
       const fallbackNodes =
         active?.file.graph.nodes.filter(n => ["body", "ribbon", "curve", "projectile", "beam", "emitter", "composite"].includes(n.type)) || [];
-      const captureNodes = selNodes.length ? selNodes : fallbackNodes;
+      const captureNodes = saveTargetNode ? [saveTargetNode] : (selNodes.length ? selNodes : fallbackNodes);
+      const isPartScope = captureNodes.length === 1 && captureNodes[0]?.type === "body";
+      const partNode = isPartScope ? captureNodes[0] : null;
       const triggers = triggersStr
         .split(/[,，\s]+/)
         .map(s => s.replace(/^@/, "").trim())
@@ -114,6 +127,22 @@ export const CardEcosystemModal: React.FC = () => {
         }
       }
 
+      const resolvedSources: Record<string, string> = resolvedSource ? { "reference.js": resolvedSource } : {};
+      const compositeNode = captureNodes.length === 1 && captureNodes[0]?.type === "composite" ? captureNodes[0] : null;
+      if (compositeNode && getHostBridge().fetchGeneratedSource) {
+        const children = (compositeNode.data?.children || []).filter((child: any) => child.type === "body" && child.data?.assetId);
+        const sources = await Promise.all(children.map(async (child: any, index: number) => {
+          const code = await getHostBridge().fetchGeneratedSource!("body", child.data.assetId).catch(() => "") || "";
+          return [child.data?.role || `part_${index + 1}`, code] as const;
+        }));
+        for (const [role, code] of sources) if (code) resolvedSources[`${role}.js`] = code;
+      }
+      const wireTargetIds = new Set([...captureNodes.map(n => n.id), ...selNodes.map(n => n.id)]);
+      const paletteWire = active?.file.graph.wires.find(w => w.port === "palette" && wireTargetIds.has(w.to));
+      const paletteNode = paletteWire ? active?.file.graph.nodes.find(n => n.id === paletteWire.from) : null;
+      const paletteId = partNode?.data?.paletteId || paletteNode?.data?.assetId || "";
+      const primaryAudio = compositeNode?.data?.children?.find((child: any) => child.data?.isPrimaryAudio)?.data?.audioRecipe;
+
       await getHostBridge().saveCard?.({
         name: cardName.trim() || t("cards.customStyle"),
         phase: cardPhase,
@@ -121,7 +150,11 @@ export const CardEcosystemModal: React.FC = () => {
         summary: t("cards.summaryFrom", { file: active?.file.name || t("cards.currentProject") }),
         designCot: designCot.trim() || `# ${cardName.trim() || t("cards.customStyle")}\n`,
         selectionNodes: captureNodes,
-        ...(resolvedSource ? { sourceFiles: { "reference.js": resolvedSource } } : {}),
+        scope: isPartScope ? "part" : "composite",
+        partRole: partNode?.data?.role || null,
+        paletteId,
+        audioRecipe: partNode?.data?.audioRecipe || primaryAudio || (partNode ? { material: "impact" } : null),
+        srcFiles: resolvedSources,
         sourceType: "user"
       });
       await refreshCards();

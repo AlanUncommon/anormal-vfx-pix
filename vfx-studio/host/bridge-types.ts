@@ -17,13 +17,28 @@ export interface FsEntry {
 }
 
 export interface GenerateProgressEvent {
-  type?: "meta" | "progress" | "ping" | "result" | "blueprint" | "part_status";
+  type?: "meta" | "progress" | "ping" | "result" | "blueprint" | "part_status" | "part_ready" | "task_leased" | "task_requeued" | "context_report";
+  phase?: string;
+  reportId?: string;
+  systemPrompt?: string;
+  messages?: Array<{ role: string; content: string }>;
+  matchedCards?: any[];
+  tokenReport?: any;
+  boundCard?: any;
+  parameters?: Record<string, any>;
   jobId?: string;
+  runId?: string;
+  contractHash?: string;
+  seq?: number;
+  eventId?: string;
   stage?: string;
-  status?: "queued" | "running" | "sandbox" | "retry" | "done" | "error";
+  status?: "queued" | "running" | "sandbox" | "retry" | "done" | "error" | "awaiting_user";
+  awaitingUser?: boolean;
   model?: string;
   referenceFidelity?: number;
+  creativity?: number;
   chars?: number;
+  maxChars?: number;
   reasoningChars?: number;
   thinkingDelta?: string;
   codeDelta?: string;
@@ -37,6 +52,9 @@ export interface GenerateProgressEvent {
   frameEnd?: number;
   attempt?: number;
   reason?: string;
+  laneId?: string;
+  laneLabel?: string;
+  part?: any;
   blueprint?: unknown;
   data?: unknown;
 }

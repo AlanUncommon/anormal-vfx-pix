@@ -15,17 +15,22 @@ export const DEFAULT_TOKEN_BUDGET = 4200;
  * 3. Stage 2 reference source injection depth (`L1` inspiration vs full `L2` clone) + helper gate retries
  * 4. Implicit auto-card matching aggressiveness when user omits explicit `@mentions`
  */
-export function resolveFidelityProfile(rawFidelity = 70) {
+export function resolveFidelityProfile(rawFidelity = 70, rawCreativity = null) {
   const num = Number(rawFidelity);
   const value = Math.max(0, Math.min(100, Math.round(Number.isFinite(num) ? num : 70)));
+  const creativityNum = Number(rawCreativity);
+  const creativity = rawCreativity === null || rawCreativity === undefined || rawCreativity === "" || !Number.isFinite(creativityNum)
+    ? 100 - value
+    : Math.max(0, Math.min(100, Math.round(creativityNum)));
   const tier = value >= 75 ? "strict" : value <= 34 ? "creative" : "balanced";
   const labelZh = tier === "strict" ? "严格复刻" : tier === "creative" ? "自由原创" : "均衡贴合";
   return {
     value,
+    creativity,
     tier,
     labelZh,
-    temperature: Number((0.85 - (value / 100) * 0.7).toFixed(2)),
-    stage1Temp: Number((0.65 - (value / 100) * 0.5).toFixed(2)),
+    temperature: Number((0.15 + (creativity / 100) * 0.7).toFixed(2)),
+    stage1Temp: Number((0.15 + (creativity / 100) * 0.5).toFixed(2)),
     explicitCardLevel: tier === "creative" ? "L1" : "L2",
     maxSrcChars: tier === "strict" ? 10000 : 8000,
     autoMatchLimit: tier === "creative" ? 0 : 2,
@@ -355,16 +360,18 @@ export function compileGenerationContext({
   boundCardId = null,
   explicitCardIds = [],
   referenceFidelity = 70,
+  creativity = null,
   stageSize = null,
   contract = null,
   parentContract = null,
   blueprintPart = null,
   editAsset = null,
   cardStore = defaultCardStore,
-  extraSnippets = []
+  extraSnippets = [],
+  includeStaticPrefix = true
 } = {}) {
-  const fidelityProfile = resolveFidelityProfile(referenceFidelity);
-  const staticSystemPrefix = buildStaticSdkPrefix(targetKind);
+  const fidelityProfile = resolveFidelityProfile(referenceFidelity, creativity);
+  const staticSystemPrefix = includeStaticPrefix ? buildStaticSdkPrefix(targetKind) : "";
   const prefixTokens = estimateTokens(staticSystemPrefix);
 
   const activeContract = contract || parentContract || null;
@@ -381,7 +388,7 @@ export function compileGenerationContext({
 
   const taskHeader = [
     `用户目标：${prompt}`,
-    `参考贴合策略：相关性 ${fidelityProfile.value}%（${fidelityProfile.labelZh}）`,
+    `参考贴合策略：相关性 ${fidelityProfile.value}%（${fidelityProfile.labelZh}）；独立创造度 ${fidelityProfile.creativity}%（Stage1 temp=${fidelityProfile.stage1Temp}, Stage2 temp=${fidelityProfile.temperature}）`,
     stageHeader,
     contractBlock,
     !contractBlock && blueprintPart

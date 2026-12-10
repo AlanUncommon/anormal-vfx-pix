@@ -190,6 +190,8 @@ function loadCardFromDir(cardDir, builtin = false) {
     themeCategory,
     subCategory: manifest.subCategory || "",
     paletteId: manifest.paletteId || "",
+    scope: manifest.scope === "part" ? "part" : "composite",
+    partRole: manifest.partRole || "",
     summary: manifest.summary || "",
     sourceType: manifest.sourceType || (builtin ? "native" : "user"),
     author: manifest.author || "Unknown",
@@ -277,15 +279,29 @@ export function createCardStore({
     // Support direct canvas node capture into topology + src
     let topology = payload.topology || null;
     if (!topology && Array.isArray(payload.selectionNodes) && payload.selectionNodes.length) {
+      const onlyNode = payload.selectionNodes.length === 1 ? payload.selectionNodes[0] : null;
+      const topologyNodes = onlyNode?.type === "composite" && Array.isArray(onlyNode.data?.children)
+        ? onlyNode.data.children
+        : payload.selectionNodes;
       topology = {
         groupRole: cleanId,
-        parts: payload.selectionNodes.map((n, idx) => ({
+        scope: payload.scope || (payload.selectionNodes.length === 1 && payload.selectionNodes[0]?.type === "body" ? "part" : "composite"),
+        contract: onlyNode?.data?.contract || null,
+        parts: topologyNodes.map((n, idx) => ({
           role: n.data?.role || `${n.type}_${idx + 1}`,
           name: n.data?.name || n.type || `部件 ${idx + 1}`,
+          zOrder: n.data?.zOrder ?? 30,
+          zone: n.data?.zone || "hero_body",
           frameStart: n.data?.frameStart ?? 0,
+          peakFrame: n.data?.peakFrame,
           frameEnd: n.data?.frameEnd ?? 20,
+          fitToWindow: n.data?.fitToWindow !== false,
+          anchorRef: n.data?.anchorRef || "center",
+          spatial: n.data?.spatial || null,
+          localBox: n.data?.localBox || null,
           defaultTransform: n.data?.transform || { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0 },
-          audioMaterial: n.data?.audioRecipe?.material || "impact"
+          audioMaterial: n.data?.audioRecipe?.material || "impact",
+          isPrimaryAudio: Boolean(n.data?.isPrimaryAudio)
         }))
       };
     }
@@ -361,6 +377,8 @@ export function createCardStore({
       themeCategory: resolvedTheme,
       subCategory: String(payload.subCategory || "").trim(),
       paletteId: String(payload.paletteId || "").trim(),
+      scope: payload.scope === "part" ? "part" : "composite",
+      partRole: payload.scope === "part" ? String(payload.partRole || topology?.parts?.[0]?.role || "").trim() : "",
       summary: String(payload.summary || designCot.split("\n").find(l => l && !l.startsWith("#")) || name).slice(0, 140),
       sourceType: payload.sourceType || "user",
       author: payload.author || "Workspace Creator",
@@ -404,6 +422,8 @@ export function createCardStore({
         phase: card.phase || inferCardPhase(card),
         subCategory: card.subCategory || "",
         paletteId: card.paletteId || "",
+        scope: card.scope || "composite",
+        partRole: card.partRole || "",
         summary: card.summary,
         sourceType: card.sourceType,
         author: card.author,
@@ -447,6 +467,8 @@ export function createCardStore({
         phase: m.phase,
         subCategory: m.subCategory,
         paletteId: m.paletteId,
+        scope: m.scope,
+        partRole: m.partRole,
         summary: m.summary,
         sourceType: m.sourceType || "imported",
         author: m.author || "Shared Creator",

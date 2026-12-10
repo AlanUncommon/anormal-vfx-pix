@@ -205,6 +205,8 @@ export const InspectorPanel: React.FC = () => {
         detail: {
           mode: "save",
           presetName: node.data?.name || assetDef?.name || t("canvas.customCardPreset"),
+          targetNode: node,
+          scope: node.type === "body" ? "part" : "composite",
           sourceCode
         }
       })

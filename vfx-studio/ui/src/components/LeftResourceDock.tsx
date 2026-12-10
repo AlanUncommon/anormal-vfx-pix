@@ -541,7 +541,7 @@ export const LeftResourceDock: React.FC = () => {
                                 const code = await getHostBridge().fetchGeneratedSource?.("body", b.id).catch(() => "");
                                 window.dispatchEvent(
                                   new CustomEvent("vfx-open-card-modal", {
-                                    detail: { mode: "save", presetName: b.name, sourceCode: code }
+                                    detail: { mode: "save", presetName: b.name, sourceCode: code, assetId: b.id, scope: "part" }
                                   })
                                 );
                               }}

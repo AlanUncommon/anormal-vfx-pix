@@ -293,13 +293,32 @@ export function bindCardsToContractParts(parts = [], beats = null, matchedCards 
   if (!loaded.length) return parts;
   const validIds = new Set(loaded.map(c => c.id));
 
-  // Single explicit card (e.g. `@剑`): bind every part to this card so all parts inherit its full design & helpers
+  const matchesPartCard = (card, part) => {
+    const topologyPart = card?.topology?.parts?.[0] || null;
+    const role = card?.partRole || topologyPart?.role || "";
+    if (role && role === part.role) return true;
+    if (topologyPart?.zone && topologyPart.zone === part.zone && topologyPart.zone !== "hero_body") return true;
+    return inferPartLifecyclePhase(part, beats) === (card.phase || "process");
+  };
+
+  // A scoped part card never broadcasts its source to every sibling. Preserve
+  // legacy behavior for composite/unscoped built-in cards.
   if (loaded.length === 1) {
-    const onlyId = loaded[0].id;
-    return parts.map(p => ({
-      ...p,
-      sourceCardId: (p.sourceCardId && validIds.has(p.sourceCardId)) ? p.sourceCardId : onlyId
-    }));
+    const only = loaded[0];
+    if (only.scope !== "part") {
+      return parts.map(p => ({
+        ...p,
+        sourceCardId: (p.sourceCardId && validIds.has(p.sourceCardId)) ? p.sourceCardId : only.id
+      }));
+    }
+    const exactRole = only.partRole || only.topology?.parts?.[0]?.role || "";
+    const target = (exactRole && parts.find(p => p.role === exactRole))
+      || parts.find(p => matchesPartCard(only, p))
+      || null;
+    return parts.map(p => {
+      if (p === target) return { ...p, sourceCardId: only.id };
+      return p.sourceCardId === only.id ? { ...p, sourceCardId: null } : p;
+    });
   }
 
   // Multiple explicit cards: map by lifecycle phase first (anticipation / process / dissipation / composite)
@@ -310,7 +329,8 @@ export function bindCardsToContractParts(parts = [], beats = null, matchedCards 
   }
 
   return parts.map(p => {
-    if (p.sourceCardId && validIds.has(p.sourceCardId)) return p;
+    const existingCard = loaded.find(c => c.id === p.sourceCardId);
+    if (existingCard && (existingCard.scope !== "part" || matchesPartCard(existingCard, p))) return p;
     // Exact role match inside a card's own topology parts wins immediately
     const exactRoleCard = loaded.find(c =>
       Array.isArray(c.topology?.parts) && c.topology.parts.some(tp => tp.role === p.role)
@@ -318,7 +338,11 @@ export function bindCardsToContractParts(parts = [], beats = null, matchedCards 
     if (exactRoleCard) return { ...p, sourceCardId: exactRoleCard.id };
 
     const partPhase = inferPartLifecyclePhase(p, beats);
-    const chosen = byPhase[partPhase] || byPhase.composite || byPhase.process || loaded[0];
+    const eligible = loaded.filter(c => c.scope !== "part" || (c.phase || "process") === partPhase);
+    const chosen = eligible.find(c => (c.phase || "process") === partPhase)
+      || eligible.find(c => c.scope !== "part" && c.phase === "composite")
+      || eligible.find(c => c.scope !== "part" && (c.phase || "process") === "process")
+      || null;
     return { ...p, sourceCardId: chosen?.id || null };
   });
 }

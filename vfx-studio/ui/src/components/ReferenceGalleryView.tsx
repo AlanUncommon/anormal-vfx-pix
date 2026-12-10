@@ -17,10 +17,9 @@ import {
   X,
   Zap
 } from "lucide-react";
-import { IndexSurface } from "@sdk/core/index-surface.js";
-import { composeSurface } from "@sdk/core/compositor.js";
 import { compileVfxFile } from "@sdk/core/vfx-file.js";
 import { renderClip } from "@sdk/core/pipeline.js";
+import { hasVisiblePixels, renderBodySampleFrames, tryCompileUserDrawCode } from "@ui/utils/card-preview.js";
 import {
   clamp,
   easeInOutCubic,
@@ -32,7 +31,6 @@ import {
   noise2,
   smoothstep
 } from "@sdk/core/math.js";
-import * as PIXELFX_KIT from "@sdk/core/pixelfx-kit.js";
 import {
   getCommunityPixelfxPresets,
   getVfxLifecyclePhases,
@@ -141,93 +139,45 @@ function pickPaletteRgb(registry: any, paletteId: string) {
   );
 }
 
-function hasVisiblePixels(rgba: Uint8ClampedArray): boolean {
-  for (let i = 3; i < rgba.length; i += 16) {
-    if (rgba[i] > 10) return true;
+function renderSourceCardFrames(card: any, registry: any, preferredPalette: string): Uint8ClampedArray[] | null {
+  const entries = Object.entries<string>(card?.srcFiles || {});
+  if (!entries.length) return null;
+  const rgb = pickPaletteRgb(registry, preferredPalette);
+  const parts = Array.isArray(card?.topology?.parts) ? card.topology.parts : [];
+  if (card.scope === "part" || parts.length <= 1) {
+    for (const [, code] of entries) {
+      const compiled = tryCompileUserDrawCode(code);
+      if (compiled) return renderBodySampleFrames(compiled, rgb, 24);
+    }
+    return null;
   }
-  return false;
-}
 
-function renderBodySampleFrames(
-  sample: { draw: (s: any, t: number) => any; durationSec?: number },
-  rgb: number[][],
-  frameCount = 26
-): Uint8ClampedArray[] {
-  const dur = Number(sample?.durationSec) > 0.12 ? Number(sample.durationSec) : 1.0;
-  const raw: Uint8ClampedArray[] = [];
-  for (let f = 0; f < frameCount; f++) {
-    const t = (0.02 + (f / Math.max(1, frameCount - 1)) * 0.94) * dur;
-    const surf = new IndexSurface(128, 128);
-    try {
-      sample.draw(surf, t);
-    } catch {}
-    const front = new Uint8ClampedArray(128 * 128 * 4);
-    const back = new Uint8ClampedArray(128 * 128 * 4);
-    composeSurface(surf, [rgb], front, back, 0.92);
-    for (let i = 0; i < back.length; i += 4) {
-      if (front[i + 3] > 0) {
-        back[i] = front[i];
-        back[i + 1] = front[i + 1];
-        back[i + 2] = front[i + 2];
-        back[i + 3] = front[i + 3];
+  const compiledParts = parts.map((part: any, index: number) => {
+    const role = part.role || `part_${index + 1}`;
+    const code = card.srcFiles[`${role}.js`] || (index === 0 ? card.srcFiles["reference.js"] : "") || entries[index]?.[1] || "";
+    return { part, module: tryCompileUserDrawCode(code) };
+  }).filter((item: any) => item.module);
+  if (!compiledParts.length) return null;
+  compiledParts.sort((a: any, b: any) => (a.part.zOrder ?? 30) - (b.part.zOrder ?? 30));
+  const fps = Number(card.topology?.contract?.fps) || 24;
+  const maxFrame = Math.max(...parts.map((part: any) => Number(part.frameEnd) || 0), 23);
+  const durationSec = Number(card.topology?.contract?.totalFrames) > 0
+    ? Number(card.topology.contract.totalFrames) / fps
+    : (maxFrame + 1) / fps;
+  const sample = {
+    durationSec,
+    draw(surf: any, t: number) {
+      const globalFrame = t * fps;
+      for (const { part, module } of compiledParts) {
+        const start = Number(part.frameStart) || 0;
+        const end = Number(part.frameEnd) || Math.round(durationSec * fps) - 1;
+        if (globalFrame < start || globalFrame > end + 1) continue;
+        const localT = Math.max(0, (globalFrame - start) / fps);
+        module.draw(surf, localT);
       }
     }
-    raw.push(back);
-  }
-  const nonBlank = raw.filter(hasVisiblePixels);
-  return nonBlank.length >= 4 ? nonBlank : raw;
-}
-
-function tryCompileUserDrawCode(code: string): { draw: (s: any, t: number) => any; durationSec?: number } | null {
-  if (!code || !/draw\s*\(/.test(code)) return null;
-  try {
-    const exportedNames: string[] = [];
-    const cleaned = code
-      .replace(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm, "")
-      .replace(/^\s*export\s*\{[^}]*\};?\s*$/gm, "")
-      .replace(/export\s+default\s+/g, "const __default_export__ = ")
-      .replace(/export\s+(?:const|let|var)\s+([A-Za-z0-9_$]+)/g, (_, name) => {
-        exportedNames.push(name);
-        return `const ${name}`;
-      })
-      .replace(/export\s+function\s+([A-Za-z0-9_$]+)/g, (_, name) => {
-        exportedNames.push(name);
-        return `function ${name}`;
-      });
-    const probeList = [
-      "typeof __default_export__ !== 'undefined' ? __default_export__ : null",
-      ...exportedNames.map(n => `typeof ${n} !== 'undefined' ? ${n} : null`),
-      "typeof draw === 'function' ? { draw } : null"
-    ];
-    const body = `${cleaned}\nconst __candidates__ = [${probeList.join(", ")}];\nfor (const c of __candidates__) { if (c && typeof c.draw === "function") return c; }\nreturn null;`;
-    const easeInOutQuad = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
-    const easeInCubic = (t: number) => Math.pow(clamp(t), 3);
-    const easeOutQuad = (t: number) => 1 - (1 - clamp(t)) * (1 - clamp(t));
-    const scope: Record<string, any> = {
-      clamp,
-      lerp,
-      smoothstep,
-      easeOutCubic,
-      easeInCubic,
-      easeInOutCubic,
-      easeInOutQuad,
-      easeOutQuad,
-      mulberry32,
-      hash2,
-      noise2,
-      valueNoise2: noise2,
-      fbm2,
-      ...PIXELFX_KIT
-    };
-    const argNames = Object.keys(scope);
-    const argVals = Object.values(scope);
-    const fn = new Function(...argNames, body);
-    const obj = fn(...argVals);
-    if (obj && typeof obj.draw === "function") return obj;
-    return null;
-  } catch {
-    return null;
-  }
+  };
+  return renderBodySampleFrames(sample, rgb, 24);
 }
 
 function renderArchetypeFallbackFrames(card: any, registry: any, frameCount = 24): Uint8ClampedArray[] {
@@ -306,14 +256,10 @@ async function resolveCardFrames(card: any, registry: any): Promise<Uint8Clamped
   try {
     const full = await getHostBridge().getCard?.(card.id);
     const preferredPalette = card.paletteId || full?.paletteId || CARD_PALETTE_HINTS[card.id] || "azure";
-    const srcVals = Object.values<string>(full?.srcFiles || {});
-    for (const code of srcVals) {
-      const compiledObj = tryCompileUserDrawCode(code);
-      if (compiledObj) {
-        const frames = renderBodySampleFrames(compiledObj, pickPaletteRgb(registry, preferredPalette), 24);
-        putFramesCache(cacheKey, frames);
-        return frames;
-      }
+    const sourceFrames = renderSourceCardFrames(full, registry, preferredPalette);
+    if (sourceFrames?.some(hasVisiblePixels)) {
+      putFramesCache(cacheKey, sourceFrames);
+      return sourceFrames;
     }
 
     if (full?.topology?.nodes?.length) {
@@ -353,15 +299,22 @@ async function resolveCardFrames(card: any, registry: any): Promise<Uint8Clamped
     }
   } catch {}
 
+  if (card.builtin === false) {
+    console.warn("[gallery] user card preview unavailable", card.id);
+    return [];
+  }
+
   const frames = renderArchetypeFallbackFrames(card, registry, 24);
   putFramesCache(cacheKey, frames);
   return frames;
 }
 
 const CardLoopCanvas: React.FC<{ card: any; registry: any; size?: number }> = React.memo(({ card, registry, size = 148 }) => {
+  const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [visible, setVisible] = useState(typeof IntersectionObserver === "undefined");
   const [hasEntered, setHasEntered] = useState(typeof IntersectionObserver === "undefined");
+  const [previewUnavailable, setPreviewUnavailable] = useState(false);
   const framesRef = useRef<Uint8ClampedArray[] | null>(null);
 
   useEffect(() => {
@@ -396,9 +349,14 @@ const CardLoopCanvas: React.FC<{ card: any; registry: any; size?: number }> = Re
       ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), 128, 128), 0, 0);
     };
 
+    setPreviewUnavailable(false);
     (async () => {
       const frames = await resolveCardFrames(card, registry);
-      if (cancelled || !frames.length) return;
+      if (cancelled) return;
+      if (!frames.length) {
+        setPreviewUnavailable(true);
+        return;
+      }
       framesRef.current = frames;
       const stagger = `${card.id || ""}`.split("").reduce((a, ch) => a + ch.charCodeAt(0), 0) % frames.length;
       frameIdx = stagger;
@@ -417,13 +375,20 @@ const CardLoopCanvas: React.FC<{ card: any; registry: any; size?: number }> = Re
   }, [card.id, card.paletteId, card.updatedAt, registry, visible, hasEntered]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      width={128}
-      height={128}
-      className="v2-gallery-canvas"
-      style={{ width: size, height: size }}
-    />
+    <div style={{ position: "relative", width: size, height: size }}>
+      <canvas
+        ref={canvasRef}
+        width={128}
+        height={128}
+        className="v2-gallery-canvas"
+        style={{ width: size, height: size }}
+      />
+      {previewUnavailable && (
+        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: 10, textAlign: "center", color: "var(--text-3)", background: "var(--bg-input)", fontSize: 11 }}>
+          {t("gallery.previewUnavailable")}
+        </div>
+      )}
+    </div>
   );
 });
 
@@ -605,7 +570,10 @@ export const ReferenceGalleryView: React.FC = () => {
         summary: editSummary.trim(),
         designCot: editCot,
         topology: selectedCard.topology || null,
-        sourceFiles: editCode.trim() ? { "reference.js": editCode } : selectedCard.srcFiles || {},
+        scope: selectedCard.scope || "composite",
+        partRole: selectedCard.partRole || "",
+        audioRecipe: selectedCard.audioRecipe || null,
+        srcFiles: editCode.trim() ? { ...selectedCard.srcFiles, "reference.js": editCode } : selectedCard.srcFiles || {},
         sourceType: "user"
       };
       const res = await getHostBridge().saveCard?.(payload);

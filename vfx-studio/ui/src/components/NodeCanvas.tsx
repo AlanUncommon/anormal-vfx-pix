@@ -960,7 +960,12 @@ export const NodeCanvas: React.FC<{ children?: React.ReactNode }> = ({ children 
                 setCtxMenu(null);
                 window.dispatchEvent(
                   new CustomEvent("vfx-open-card-modal", {
-                    detail: { mode: "save", presetName: ctxTargetNode.data?.name || t("canvas.customCardPreset") }
+                    detail: {
+                      mode: "save",
+                      presetName: ctxTargetNode.data?.name || t("canvas.customCardPreset"),
+                      targetNode: ctxTargetNode,
+                      scope: ctxTargetNode.type === "body" ? "part" : "composite"
+                    }
                   })
                 );
               }}

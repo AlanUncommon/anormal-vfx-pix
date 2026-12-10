@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
-const STUDIO_PORT = process.env.PORT || "4180";
+const STUDIO_PORT = process.env.STUDIO_PORT || "4180";
 
 export default defineConfig({
   root: path.join(DIR, "vfx-studio", "ui"),
