@@ -1,0 +1,287 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import zlib from "node:zlib";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+import { createRegistry } from "../vfx-studio/sdk/assets/registry.js";
+import { createVfxFile } from "../vfx-studio/sdk/core/vfx-file.js";
+import { compileMc3dScene } from "../vfx-studio/sdk/mc3d/compiler.js";
+import { buildLayerPreviewMeshes } from "../vfx-studio/sdk/mc3d/mesh-builder.js";
+import { generateEntityVertex } from "../vfx-studio/sdk/mc3d/glsl-templates.js";
+import { exportVfxToMc3d } from "../vfx-studio/sdk/mc3d/exporter.js";
+import { createStudioHostHandlers } from "../vfx-studio/host/core-handlers.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function parsePngStats(filePath) {
+  const buf = fs.readFileSync(filePath);
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  const idats = [];
+  let off = 8;
+  while (off + 8 <= buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.subarray(off + 4, off + 8).toString("ascii");
+    if (type === "IDAT") idats.push(buf.subarray(off + 8, off + 8 + len));
+    off += 12 + len;
+    if (type === "IEND") break;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(idats));
+  const rowBytes = width * 4 + 1;
+  let nonTransparentPixels = 0;
+  for (let y = 0; y < height; y++) {
+    const base = y * rowBytes;
+    for (let x = 0; x < width; x++) {
+      if (raw[base + 1 + x * 4 + 3] > 0) nonTransparentPixels++;
+    }
+  }
+  return { width, height, nonTransparentPixels };
+}
+
+function measureMeshBounds(mesh) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    const x = mesh.positions[i];
+    const y = mesh.positions[i + 1];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return { width: maxX - minX, height: maxY - minY };
+}
+
+test("compileMc3dScene handles mc3d templates, V2.9 composite contracts, and non-square WxH stage metrics", () => {
+  const reg = createRegistry();
+  const tplNames = [
+    "mc3d_molten_slash.vfx.json",
+    "mc3d_ink_gold_crescent.vfx.json",
+    "mc3d_hex_aegis_beam.vfx.json"
+  ];
+  for (const name of tplNames) {
+    const tpl = JSON.parse(fs.readFileSync(path.join(ROOT, "vfx-studio/sdk/templates", name), "utf8"));
+    const scene = compileMc3dScene(tpl, reg);
+    assert.ok(scene.layers.length >= 1, `${name} should compile >= 1 layer`);
+    assert.deepEqual({ w: scene.stage.width, h: scene.stage.height }, { w: 128, h: 128 });
+    assert.equal(scene.stage.aspect, 1);
+  }
+
+  const tallCompFile = createVfxFile("blank", {
+    name: "复合天雷竖柱",
+    pipeline: "mc3d",
+    stage: { width: 128, height: 384 },
+    playback: { mode: "oneshot", frames: 18, fps: 24 }
+  });
+  tallCompFile.graph.nodes.push({
+    id: "n_comp",
+    type: "composite",
+    x: 200,
+    y: 120,
+    bypass: false,
+    data: {
+      name: "Composite Thunder",
+      contract: { totalFrames: 30, fps: 24, beats: { anticipationFrame: 3, impactFrame: 11, dissipateFrame: 27 } },
+      children: [
+        { id: "c_body", type: "body", x: 0, y: 0, bypass: false, data: { assetId: "hit_burst", frameStart: 2, frameEnd: 24 } },
+        { id: "c_beam", type: "beam", x: 0, y: 120, bypass: false, data: { frameStart: 4, chargeFrames: 4, holdFrames: 12, fadeFrames: 6 } }
+      ]
+    }
+  });
+
+  const compiledTall = compileMc3dScene(tallCompFile, reg);
+  assert.equal(compiledTall.layers.length, 1);
+  assert.equal(compiledTall.layers[0].kind, "composite");
+  assert.equal(compiledTall.layers[0].childCount, 2);
+  assert.equal(compiledTall.frameCount, 30);
+  assert.ok(compiledTall.peakFrames.includes(11), "Expected composite contract beats.impactFrame in peakFrames");
+  assert.equal(compiledTall.stage.width, 128);
+  assert.equal(compiledTall.stage.height, 384);
+  assert.ok(compiledTall.stage.aspectY > compiledTall.stage.aspectX);
+  assert.ok(compiledTall.boundsBlocks.height > compiledTall.boundsBlocks.width);
+
+  // Explicit renderRes overrides frameCount cleanly and wide stage expands width
+  const wideFile = createVfxFile("blank", {
+    name: "横幅裂空",
+    pipeline: "mc3d",
+    stage: { width: 384, height: 128 },
+    playback: { mode: "oneshot", frames: 12, fps: 24 }
+  });
+  wideFile.graph.nodes.push({ id: "n_b", type: "body", x: 100, y: 100, bypass: false, data: { assetId: "hit_burst" } });
+  const compiledWide = compileMc3dScene(wideFile, reg, { width: 384, height: 128, frameCount: 42, fps: 30 });
+  assert.equal(compiledWide.stage.width, 384);
+  assert.equal(compiledWide.stage.height, 128);
+  assert.ok(compiledWide.stage.aspectX > compiledWide.stage.aspectY);
+  assert.equal(compiledWide.fps, 30);
+  assert.equal(compiledWide.frameCount, 42);
+  assert.ok(compiledWide.boundsBlocks.width > compiledWide.boundsBlocks.height);
+});
+
+test("buildLayerPreviewMeshes and generateEntityVertex preserve WxH aspect ratio and skip composite procedural overlay", () => {
+  const reg = createRegistry();
+  const makeTestFile = (width, height) => {
+    const f = createVfxFile("blank", { name: "比例测试", pipeline: "mc3d", stage: { width, height } });
+    f.graph.nodes.push({
+      id: "n_comp",
+      type: "composite",
+      x: 120,
+      y: 120,
+      bypass: false,
+      data: {
+        name: "Comp",
+        children: [{ id: "c1", type: "body", x: 0, y: 0, bypass: false, data: { assetId: "hit_burst" } }]
+      }
+    });
+    return f;
+  };
+
+  const sceneSq = compileMc3dScene(makeTestFile(128, 128), reg);
+  const sceneTall = compileMc3dScene(makeTestFile(128, 384), reg);
+  const meshSq = buildLayerPreviewMeshes(sceneSq.layers[0], sceneSq, { proceduralOnly: false });
+  const meshTall = buildLayerPreviewMeshes(sceneTall.layers[0], sceneTall, { proceduralOnly: false });
+
+  const bSq = measureMeshBounds(meshSq);
+  const bTall = measureMeshBounds(meshTall);
+  assert.ok(bTall.height > bSq.height * 1.4, `Expected tall mesh height (${bTall.height}) > 1.4x square height (${bSq.height})`);
+  assert.ok(bTall.width < bSq.width * 0.85, `Expected tall mesh width (${bTall.width}) < 0.85x square width (${bSq.width})`);
+
+  const procComposite = buildLayerPreviewMeshes(sceneTall.layers[0], sceneTall, { proceduralOnly: true });
+  assert.equal(procComposite.indexCount, 0);
+
+  const vertSrc = generateEntityVertex("pixvfx", "tall_pillar", sceneTall);
+  assert.ok(vertSrc.includes("halfX") && vertSrc.includes("halfY"));
+  assert.ok(vertSrc.includes("1.7321") || vertSrc.includes("aspectX = 0.5774"));
+});
+
+test("exportVfxToMc3d preserves AI-generated bodies inside composites, respects WxH frames, and validates template batch", () => {
+  const customTallBody = {
+    id: "ai_tall_beam_test",
+    type: "body",
+    name: "AI竖柱体",
+    stageWidth: 128,
+    stageHeight: 384,
+    durationSec: 0.5,
+    draw(surf, t) {
+      const yMax = Math.min(360, Math.round(80 + t * 400));
+      surf.poly([[52, 20], [76, 20], [76, yMax], [52, yMax]], 5);
+      surf.addDarkRim(2);
+      return { impact: 0.9, energy: 0.9, headX: 64, headY: yMax };
+    }
+  };
+  const customPalette = {
+    id: "test_custom_cobalt",
+    name: "测试钴蓝",
+    colors: ["#081020", "#102848", "#1e4b7a", "#2e78b5", "#56a8e8", "#94d4ff", "#eef9ff"]
+  };
+  const reg = createRegistry([], [customTallBody]);
+
+  const fComp = createVfxFile("blank", {
+    name: "Composite Tall Test",
+    pipeline: "mc3d",
+    stage: { width: 128, height: 384 },
+    playback: { mode: "oneshot", frames: 12, fps: 24 }
+  });
+  (fComp).customPalettes = [customPalette];
+  fComp.graph.nodes.push(
+    { id: "n_pal", type: "palette", x: 40, y: 120, data: { assetId: "test_custom_cobalt" } },
+    {
+      id: "n_comp",
+      type: "composite",
+      x: 280,
+      y: 120,
+      bypass: false,
+      data: {
+        name: "AI Composite Pillar",
+        contract: { totalFrames: 16, fps: 24, beats: { anticipationFrame: 2, impactFrame: 8, dissipateFrame: 15 } },
+        children: [{ id: "c1", type: "body", x: 0, y: 0, bypass: false, data: { assetId: "ai_tall_beam_test", frameStart: 0, frameEnd: 15 } }]
+      }
+    }
+  );
+  fComp.graph.wires.push({ id: "w1", from: "n_pal", to: "n_comp", port: "palette" });
+
+  const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), "avfx-mc3d-comp-"));
+  try {
+    const resComp = exportVfxToMc3d([fComp], reg, { outDir: tmpOut, namespace: "pixvfx" });
+    assert.equal(resComp.ok, true, JSON.stringify(resComp.validation.errors));
+    const eff = resComp.effects[0];
+    assert.equal(eff.stageWidth, 128);
+    assert.equal(eff.stageHeight, 384);
+    assert.equal(eff.frameCount, 16);
+
+    const pngInfo = parsePngStats(eff.files.framesPng);
+    assert.equal(pngInfo.width, 128 * 16);
+    assert.equal(pngInfo.height, 384);
+    assert.ok(pngInfo.nonTransparentPixels > 200, `Expected non-empty custom tall body flipbook, got ${pngInfo.nonTransparentPixels} pixels`);
+
+    const fragSrc = fs.readFileSync(eff.files.fragment, "utf8");
+    assert.ok(fragSrc.includes("const float VFX_FRAME_COUNT = 16.0;"), "Expected fragment shader VFX_FRAME_COUNT to match 16.0");
+
+    // Batch export all 3 mc3d templates
+    const mc3dTpls = [
+      "mc3d_molten_slash.vfx.json",
+      "mc3d_ink_gold_crescent.vfx.json",
+      "mc3d_hex_aegis_beam.vfx.json"
+    ].map(name => JSON.parse(fs.readFileSync(path.join(ROOT, "vfx-studio/sdk/templates", name), "utf8")));
+    const batchOut = path.join(tmpOut, "batch");
+    const resBatch = exportVfxToMc3d(mc3dTpls, reg, { outDir: batchOut, namespace: "pixvfx" });
+    assert.equal(resBatch.ok, true, JSON.stringify(resBatch.validation.errors));
+    assert.equal(resBatch.effects.length, 3);
+  } finally {
+    fs.rmSync(tmpOut, { recursive: true, force: true });
+  }
+});
+
+test("host exportMc3d handler exports into _mc3d_exports and vfx.mjs mc preserves non-square 128x256 flipbooks", async () => {
+  const tmpWork = fs.mkdtempSync(path.join(os.tmpdir(), "avfx-host-mc3d-"));
+  try {
+    const projectsDir = path.join(tmpWork, "projects");
+    const templatesDir = path.join(ROOT, "vfx-studio/sdk/templates");
+    fs.mkdirSync(projectsDir, { recursive: true });
+    const handlers = createStudioHostHandlers({
+      studioDir: path.join(ROOT, "vfx-studio"),
+      projectsDir,
+      templatesDir
+    });
+    const slashTpl = JSON.parse(fs.readFileSync(path.join(templatesDir, "mc3d_molten_slash.vfx.json"), "utf8"));
+    const res = await handlers.exportMc3d({ file: slashTpl, namespace: "pixvfx" });
+    assert.equal(res.ok, true, JSON.stringify(res.errors));
+    assert.ok(res.outDir.includes("_mc3d_exports"), `Expected outDir in _mc3d_exports, got ${res.outDir}`);
+    assert.equal(fs.existsSync(path.join(res.outDir, "mc3d-manifest.json")), true);
+
+    // Non-square 128x256 2D CLI flipbook test
+    const fTall2d = createVfxFile("blank", {
+      name: "tall_pillar_2d",
+      stage: { width: 128, height: 256 },
+      playback: { mode: "oneshot", frames: 8, fps: 24 }
+    });
+    fTall2d.graph.nodes.push({ id: "n1", type: "body", x: 100, y: 100, data: { assetId: "hit_burst" } });
+    const srcJson = path.join(tmpWork, "tall_pillar_2d.vfx.json");
+    const outMc = path.join(tmpWork, "out_mc");
+    fs.writeFileSync(srcJson, JSON.stringify(fTall2d, null, 2), "utf8");
+    execFileSync("node", [
+      path.join(ROOT, "vfx-studio/sdk/cli/vfx.mjs"),
+      "mc",
+      srcJson,
+      outMc,
+      "--ns", "testmc",
+      "--frame", "64"
+    ], { cwd: ROOT });
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(outMc, "mc-manifest.json"), "utf8"));
+    assert.equal(manifest.converted.length, 1);
+    assert.equal(manifest.converted[0].frameW, 32);
+    assert.equal(manifest.converted[0].frameH, 64);
+
+    const particle = JSON.parse(fs.readFileSync(path.join(outMc, manifest.converted[0].particleFile), "utf8"));
+    const bb = particle.particle_effect.components["minecraft:particle_appearance_billboard"];
+    assert.deepEqual(bb.size, [0.5, 1]);
+    assert.equal(bb.uv.texture_width, 32);
+    assert.deepEqual(bb.uv.flipbook.size_UV, [32, 64]);
+    assert.deepEqual(bb.uv.flipbook.step_UV, [0, 64]);
+  } finally {
+    fs.rmSync(tmpWork, { recursive: true, force: true });
+  }
+});

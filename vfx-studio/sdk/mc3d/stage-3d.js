@@ -849,7 +849,7 @@ void main() {
   // Stage B: Spatial frontier darkening
   if (uDarkenCfg.x > 0.5 && !isFP) {
     float darkAmt = uDarkenCfg.y * intensity;
-    float pocket = isSky ? 0.0 : smoothstep(uDarkenCfg.z + 2.0, uDarkenCfg.z * 0.4, dist3D);
+    float pocket = isSky ? 0.0 : smoothstep(uDarkenCfg.z + max(uWarpCfg2.y, 0.05) * 4.0, uDarkenCfg.z * 0.4, dist3D);
     float dMask = (isSky ? uDarkenCfg.w : (1.0 - pocket));
     float selfLit = max(entityBloom, smoothstep(0.84, 1.0, max(color.r, max(color.g, color.b))));
     dMask *= (1.0 - selfLit * 0.85);
@@ -1036,6 +1036,9 @@ export class Stage3D {
     this._near = 0.08;
     this._far = 48.0;
     this._lastReliefFrame = -1;
+    this._lastRenderArgs = null;
+    this._orbitRafId = 0;
+    this._boundListeners = [];
 
     this.gl =
       canvas.getContext("webgl", { alpha: false, antialias: true, preserveDrawingBuffer: true }) ||
@@ -1224,27 +1227,54 @@ export class Stage3D {
     };
   }
 
+  _scheduleOrbitRender() {
+    if (this._orbitRafId || !this._lastRenderArgs || !this.ok || typeof requestAnimationFrame !== "function") return;
+    this._orbitRafId = requestAnimationFrame(() => {
+      this._orbitRafId = 0;
+      const a = this._lastRenderArgs;
+      if (a && this.ok) {
+        this.render(a.frameIndex, a.nowSec, a.renderRes);
+      }
+    });
+  }
+
+  resetOrbit() {
+    this.orbit = { yaw: 0.52, pitch: 0.34, dist: 6.8 };
+    this._scheduleOrbitRender();
+  }
+
   _bindPointer() {
-    this.canvas.addEventListener("pointerdown", e => {
+    const onDown = e => {
       this._dragging = true;
       this._lastPtr = { x: e.clientX, y: e.clientY };
       this.canvas.setPointerCapture?.(e.pointerId);
-    });
-    this.canvas.addEventListener("pointermove", e => {
+    };
+    const onMove = e => {
       if (!this._dragging) return;
       const dx = e.clientX - this._lastPtr.x;
       const dy = e.clientY - this._lastPtr.y;
       this._lastPtr = { x: e.clientX, y: e.clientY };
       this.orbit.yaw -= dx * 0.012;
       this.orbit.pitch = clamp(this.orbit.pitch + dy * 0.01, -0.25, 1.35);
-    });
+      this._scheduleOrbitRender();
+    };
     const endDrag = () => { this._dragging = false; };
-    this.canvas.addEventListener("pointerup", endDrag);
-    this.canvas.addEventListener("pointercancel", endDrag);
-    this.canvas.addEventListener("wheel", e => {
+    const onWheel = e => {
       e.preventDefault();
       this.orbit.dist = clamp(this.orbit.dist + e.deltaY * 0.006, 2.2, 16.0);
-    }, { passive: false });
+      this._scheduleOrbitRender();
+    };
+    const entries = [
+      ["pointerdown", onDown, undefined],
+      ["pointermove", onMove, undefined],
+      ["pointerup", endDrag, undefined],
+      ["pointercancel", endDrag, undefined],
+      ["wheel", onWheel, { passive: false }]
+    ];
+    for (const [ev, fn, opts] of entries) {
+      this.canvas.addEventListener(ev, fn, opts);
+      this._boundListeners.push([ev, fn, opts]);
+    }
   }
 
   setOptions(partial) {
@@ -1468,6 +1498,7 @@ export class Stage3D {
 
   render(frameIndex, nowSec, renderRes = null) {
     if (!this.gl || !this.ok) return;
+    this._lastRenderArgs = { frameIndex, nowSec, renderRes };
     const gl = this.gl;
     const W = this.canvas.width || 384;
     const H = this.canvas.height || 384;
@@ -1634,7 +1665,7 @@ export class Stage3D {
     gl.uniform4f(gl.getUniformLocation(pm, "uDarkenCfg"), ed.enabled ? 1 : 0, ed.darken ?? 0.48, ed.pocketRadius ?? 3.0, ed.affectSky ?? 0.75);
     const warpNum = sw.warpMode === "shock" ? 1 : sw.warpMode === "vortex" ? 2 : 0;
     gl.uniform4f(gl.getUniformLocation(pm, "uWarpCfg"), sw.enabled ? 1 : 0, warpNum, sw.strength ?? 0.45, sw.radiusBlocks ?? 7.0);
-    gl.uniform4f(gl.getUniformLocation(pm, "uWarpCfg2"), sw.chromatic ?? 0.3, 0, 0, 0);
+    gl.uniform4f(gl.getUniformLocation(pm, "uWarpCfg2"), sw.chromatic ?? 0.3, ed.edgeSoftness ?? 0.45, 0, 0);
     gl.uniform4f(gl.getUniformLocation(pm, "uImpactCfg"), imp.enabled ? 1 : 0, imp.strength ?? 0.85, imp.threshold ?? 0.52, imp.radialLines ?? 0.7);
     this._drawQuad(pm);
 
@@ -1650,8 +1681,8 @@ export class Stage3D {
     gl.bindTexture(gl.TEXTURE_2D, this.fbos.ppMain.tex);
     gl.uniform1i(gl.getUniformLocation(pe, "uTex"), 0);
     gl.uniform2f(gl.getUniformLocation(pe, "uTexel"), 1 / W, 1 / H);
-    gl.uniform1f(gl.getUniformLocation(pe, "uThreshold"), bl.threshold ?? 0.28);
-    gl.uniform1f(gl.getUniformLocation(pe, "uTintMix"), bl.tintMix ?? 0.72);
+    gl.uniform1f(gl.getUniformLocation(pe, "uThreshold"), bl.threshold ?? 0.36);
+    gl.uniform1f(gl.getUniformLocation(pe, "uTintMix"), bl.tintMix ?? 0.82);
     gl.uniform3fv(gl.getUniformLocation(pe, "uBloomTint"), pal.bloomTint || [1, 0.65, 0.3]);
     this._drawQuad(pe);
 
@@ -1700,8 +1731,8 @@ export class Stage3D {
     gl.uniform1i(gl.getUniformLocation(pc, "uDepthTex"), 3);
 
     const dbgMap = { final: 0, mesh_only: 1, bloom_extract: 2, depth: 3 };
-    gl.uniform1f(gl.getUniformLocation(pc, "uBloomGain"), bl.enabled ? (bl.gain ?? 2.3) : 0.0);
-    gl.uniform1f(gl.getUniformLocation(pc, "uShoulder"), bl.softShoulder ?? 0.85);
+    gl.uniform1f(gl.getUniformLocation(pc, "uBloomGain"), bl.enabled ? (bl.gain ?? 1.5) : 0.0);
+    gl.uniform1f(gl.getUniformLocation(pc, "uShoulder"), bl.softShoulder ?? 0.72);
     gl.uniform1f(gl.getUniformLocation(pc, "uDebugPass"), dbgMap[this.options.debugPass] ?? 0);
     gl.uniform1f(gl.getUniformLocation(pc, "uPostEnabled"), this.options.postfxEnabled ? 1.0 : 0.0);
     gl.uniform1f(gl.getUniformLocation(pc, "uNear"), this._near);
@@ -1710,10 +1741,55 @@ export class Stage3D {
   }
 
   destroy() {
-    if (!this.gl) return;
-    this._disposeLayerMeshes();
-    if (this.fbos) {
-      for (const k of Object.keys(this.fbos)) this._deleteFbo(this.fbos[k]);
+    if (this._orbitRafId && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this._orbitRafId);
+      this._orbitRafId = 0;
     }
+    if (this.canvas && this._boundListeners?.length) {
+      for (const [ev, fn, opts] of this._boundListeners) {
+        this.canvas.removeEventListener(ev, fn, opts);
+      }
+      this._boundListeners = [];
+    }
+    const gl = this.gl;
+    if (gl) {
+      this._disposeLayerMeshes();
+      if (this.fbos) {
+        for (const k of Object.keys(this.fbos)) this._deleteFbo(this.fbos[k]);
+        this.fbos = null;
+      }
+      if (this.quadBuf) {
+        gl.deleteBuffer(this.quadBuf);
+        this.quadBuf = null;
+      }
+      for (const gpu of [this.arenaGpu, this.dummyGpu, this.fpArmGpu, this.sparksGpu]) {
+        if (!gpu) continue;
+        if (gpu.pos) gl.deleteBuffer(gpu.pos);
+        if (gpu.norm) gl.deleteBuffer(gpu.norm);
+        if (gpu.col) gl.deleteBuffer(gpu.col);
+        if (gpu.uv) gl.deleteBuffer(gpu.uv);
+        if (gpu.extra) gl.deleteBuffer(gpu.extra);
+        if (gpu.idx) gl.deleteBuffer(gpu.idx);
+      }
+      this.arenaGpu = null;
+      this.dummyGpu = null;
+      this.fpArmGpu = null;
+      this.sparksGpu = null;
+      for (const texKey of ["noiseTex", "flowTex", "reliefTex"]) {
+        if (this[texKey]) {
+          gl.deleteTexture(this[texKey]);
+          this[texKey] = null;
+        }
+      }
+      if (this.progs) {
+        for (const prog of Object.values(this.progs)) {
+          if (prog) gl.deleteProgram(prog);
+        }
+        this.progs = {};
+      }
+    }
+    this.ok = false;
+    this.gl = null;
+    this._lastRenderArgs = null;
   }
 }

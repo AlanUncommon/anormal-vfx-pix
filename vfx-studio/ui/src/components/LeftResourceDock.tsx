@@ -884,11 +884,17 @@ export const LeftResourceDock: React.FC = () => {
                           key={`${item.kind}:${item.id}`}
                           className="v2-lib-card"
                           draggable
+                          title={item.description || ""}
                           onDragStart={e => startAssetDrag(e, item.kind, item.id)}
                           onDoubleClick={() => quickSpawn(item.kind, item.id)}
                         >
                           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
                             <span style={{ fontWeight: 600, fontSize: 11.5 }}>{item.name}</span>
+                            {item.tag && (
+                              <span className="mono" style={{ fontSize: 9.5, color: "var(--text-3)", marginLeft: "auto", marginRight: 4 }}>
+                                {item.tag}
+                              </span>
+                            )}
                             <button
                               className="v2-btn icon sm"
                               style={{ width: 20, height: 20 }}

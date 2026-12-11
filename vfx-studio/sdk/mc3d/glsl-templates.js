@@ -186,6 +186,10 @@ export function generateEntityVertex(ns, slug, scene) {
   const elevation = params.elevation ?? 1.0;
   const curvature = params.curvature ?? 0.55;
   const extrudeDepth = params.extrudeDepth ?? 0.18;
+  const rawAx = Number(scene?.stage?.aspectX ?? 1.0);
+  const rawAy = Number(scene?.stage?.aspectY ?? 1.0);
+  const aspectX = Math.max(0.45, Math.min(2.2, Number.isFinite(rawAx) ? rawAx : 1.0));
+  const aspectY = Math.max(0.45, Math.min(2.2, Number.isFinite(rawAy) ? rawAy : 1.0));
 
   return `// __multiversion__
 // Parametric 3D Curved Voxel-Extruded Pixel-Art Vertex Shader for ${ns}:${slug}
@@ -269,7 +273,10 @@ void main() {
   if (kind < 0.5) {
     // Kind 0: 16x16 x 5-slice curved 3D pixel-art voxel volume
     float zf = clamp(slot / 4.0, 0.0, 1.0) * 2.0 - 1.0;
-    float halfSz = scale * 0.56;
+    float aspectX = ${fmtF(aspectX)};
+    float aspectY = ${fmtF(aspectY)};
+    float halfX = scale * 0.56 * aspectX;
+    float halfY = scale * 0.56 * aspectY;
     float curv = ${fmtF(curvature)};
     float sliceOff = zf * scale * ${fmtF(extrudeDepth)} * 0.5;
     float nx = s * 2.0 - 1.0;
@@ -279,47 +286,47 @@ void main() {
     if (abs(meshMode - 4.0) < 0.5 || abs(meshMode - 3.0) < 0.5) {
       float r2 = clamp(nx * nx + ny * ny, 0.0, 1.0);
       float domeLift = (1.0 - r2) * scale * 0.16 * curv;
-      localDelta = vec3(nx * halfSz, 0.06 + domeLift + sliceOff, -ny * halfSz);
+      localDelta = vec3(nx * halfX, 0.06 + domeLift + sliceOff, -ny * halfY);
       localNorm = vfxSafeNorm3(vec3(nx * 0.35 * curv, 1.0, -ny * 0.35 * curv));
     } else if (abs(meshMode - 2.0) < 0.5 || abs(meshMode - 8.0) < 0.5) {
       float ang = nx * 1.55 * max(0.28, curv);
-      float rad = halfSz * 0.90 + sliceOff;
-      localDelta = vec3(sin(ang) * rad, ny * halfSz, cos(ang) * rad - halfSz * 0.32);
+      float rad = halfX * 0.90 + sliceOff;
+      localDelta = vec3(sin(ang) * rad, ny * halfY, cos(ang) * rad - halfX * 0.32);
       localNorm = vfxSafeNorm3(vec3(sin(ang), ny * 0.25, cos(ang)));
     } else if (abs(meshMode - 10.0) < 0.5) {
       // cone60: 60-degree frontal shock cone
       float az = nx * 0.523599 * max(0.45, curv);
       float dist = (0.18 + (1.0 - w) * 0.96) * scale * 0.65;
-      float rCone = dist * 0.58 + sliceOff;
-      localDelta = vec3(sin(az) * rCone, ny * halfSz * (0.28 + 0.72 * (1.0 - w)), cos(az) * dist - scale * 0.25);
+      float rCone = dist * 0.58 * aspectX + sliceOff;
+      localDelta = vec3(sin(az) * rCone, ny * halfY * (0.28 + 0.72 * (1.0 - w)), cos(az) * dist - scale * 0.25);
       localNorm = vfxSafeNorm3(vec3(sin(az), 0.35, cos(az)));
     } else if (abs(meshMode - 11.0) < 0.5) {
       // rupture: fault-line ground fissure + vertical eruption wall
       float jag = sin(nx * 14.0) * scale * 0.045 * curv;
       if (ny < 0.0) {
-        localDelta = vec3(nx * halfSz + jag, 0.05 + sliceOff * 0.4, -ny * halfSz * 0.85 + jag);
+        localDelta = vec3(nx * halfX + jag, 0.05 + sliceOff * 0.4, -ny * halfY * 0.85 + jag);
         localNorm = vec3(0.0, 1.0, 0.0);
       } else {
-        localDelta = vec3(nx * halfSz + jag, ny * halfSz * 1.15, sliceOff + jag);
+        localDelta = vec3(nx * halfX + jag, ny * halfY * 1.15, sliceOff + jag);
         localNorm = vfxSafeNorm3(vec3(sin(nx * 6.0) * 0.2, 0.25, zf >= 0.0 ? 1.0 : -1.0));
       }
     } else if (abs(meshMode - 12.0) < 0.5) {
       // wave_crest: cresting wave curl
       float crest = max(0.0, ny) * max(0.0, ny);
       float curlZ = crest * scale * 0.48 * curv + cos(nx * 1.1 * curv) * scale * 0.16 * curv + sliceOff;
-      float curlY = ny * halfSz - crest * scale * 0.14 * curv;
-      localDelta = vec3(nx * halfSz * 1.05, curlY, curlZ);
+      float curlY = ny * halfY - crest * scale * 0.14 * curv * aspectY;
+      localDelta = vec3(nx * halfX * 1.05, curlY, curlZ);
       localNorm = vfxSafeNorm3(vec3(nx * 0.2, 0.35 + crest * 0.4, 1.0));
     } else if (abs(meshMode - 5.0) < 0.5 || curv <= 0.02) {
-      localDelta = vec3(nx * halfSz, ny * halfSz, sliceOff);
+      localDelta = vec3(nx * halfX, ny * halfY, sliceOff);
       localNorm = vec3(0.0, 0.0, zf >= 0.0 ? 1.0 : -1.0);
     } else {
       float maxAng = 1.28 * curv;
       float ang = nx * maxAng;
       float sinMax = max(0.22, sin(maxAng));
-      float px = (sin(ang) / sinMax) * halfSz * 0.98 + sin(ang) * sliceOff * 0.45;
-      float pz = (cos(ang) - 0.56) * halfSz * 0.82 * curv + cos(ang) * sliceOff;
-      float py = ny * halfSz + (1.0 - nx * nx) * scale * 0.06 * curv;
+      float px = (sin(ang) / sinMax) * halfX * 0.98 + sin(ang) * sliceOff * 0.45;
+      float pz = (cos(ang) - 0.56) * halfX * 0.82 * curv + cos(ang) * sliceOff;
+      float py = ny * halfY + (1.0 - nx * nx) * scale * 0.06 * curv;
       localDelta = vec3(px, py, pz);
       localNorm = vfxSafeNorm3(vec3(sin(ang), ny * 0.2, cos(ang)));
     }

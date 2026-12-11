@@ -213,8 +213,12 @@ function buildGroundDisc(acc, rx, rz, rings, segs, params, anchorType, kind = 0)
   }
 }
 
-function buildCurvedVoxelVolume(acc, scale, params, anchorType, mode) {
+function buildCurvedVoxelVolume(acc, scale, params, anchorType, mode, stage = null) {
   const half = scale * 0.56;
+  const aspectX = clamp(stage?.aspectX ?? 1.0, 0.45, 2.2);
+  const aspectY = clamp(stage?.aspectY ?? 1.0, 0.45, 2.2);
+  const halfX = half * aspectX;
+  const halfY = half * aspectY;
   const curv = clamp(params.curvature ?? 0.55, 0.0, 1.2);
   const extrude = clamp(params.extrudeDepth ?? 0.18, 0.02, 0.45);
   const thick = scale * extrude;
@@ -240,9 +244,9 @@ function buildCurvedVoxelVolume(acc, scale, params, anchorType, mode) {
           for (let c = 0; c <= segsU; c++) {
             const u = c / segsU;
             const nx = u * 2.0 - 1.0;
-            const lx = nx * half;
-            const ly = ny * half * ca - offN * sa;
-            const lz = ny * half * sa + offN * ca;
+            const lx = nx * halfX;
+            const ly = ny * halfY * ca - offN * sa;
+            const lz = ny * halfY * sa + offN * ca;
             const p = applyLayerTransform([lx, ly, lz], params, anchorType);
             const n = normalize3(0, -sa, ca);
             row.push(acc.addVertex(p, n, u, v, k, 4, Math.abs(zf), zf));
@@ -278,36 +282,36 @@ function buildCurvedVoxelVolume(acc, scale, params, anchorType, mode) {
         if (mode === "ground_ring" || mode === "dome") {
           const r2 = clamp(nx * nx + ny * ny, 0.0, 1.0);
           const domeLift = (1.0 - r2) * scale * (mode === "dome" ? 0.38 : 0.12) * curv;
-          pt = [nx * half, 0.06 + domeLift + sliceOff, -ny * half];
+          pt = [nx * halfX, 0.06 + domeLift + sliceOff, -ny * halfY];
           nrm = normalize3(nx * 0.35 * curv, 1.0, -ny * 0.35 * curv);
         } else if (mode === "sphere" || mode === "orbit3d") {
           const ang = nx * 1.55 * Math.max(0.28, curv);
-          const rad = half * 0.90 + sliceOff;
-          pt = [Math.sin(ang) * rad, ny * half, Math.cos(ang) * rad - half * 0.32];
+          const rad = halfX * 0.90 + sliceOff;
+          pt = [Math.sin(ang) * rad, ny * halfY, Math.cos(ang) * rad - halfX * 0.32];
           nrm = normalize3(Math.sin(ang), ny * 0.25, Math.cos(ang));
         } else if (mode === "cone60") {
           // 60° frontal shockwave cone expanding outward along +Z (anti-circle silhouette)
           const az = nx * (Math.PI / 6) * Math.max(0.45, curv);
           const dist = (0.18 + (1.0 - v) * 0.96) * scale * 0.65;
-          const rCone = dist * 0.58 + sliceOff;
-          pt = [Math.sin(az) * rCone, ny * half * (0.28 + 0.72 * (1.0 - v)), Math.cos(az) * dist - scale * 0.25];
+          const rCone = dist * 0.58 * aspectX + sliceOff;
+          pt = [Math.sin(az) * rCone, ny * halfY * (0.28 + 0.72 * (1.0 - v)), Math.cos(az) * dist - scale * 0.25];
           nrm = normalize3(Math.sin(az), 0.35, Math.cos(az));
         } else if (mode === "rupture") {
           // Fault-line ground fissure + vertical energy eruption wall
           const jag = Math.sin(nx * 14.0) * scale * 0.045 * curv;
           if (ny < 0.0) {
-            pt = [nx * half + jag, 0.05 + sliceOff * 0.4, -ny * half * 0.85 + jag];
+            pt = [nx * halfX + jag, 0.05 + sliceOff * 0.4, -ny * halfY * 0.85 + jag];
             nrm = [0, 1, 0];
           } else {
-            pt = [nx * half + jag, ny * half * 1.15, sliceOff + jag];
+            pt = [nx * halfX + jag, ny * halfY * 1.15, sliceOff + jag];
             nrm = normalize3(Math.sin(nx * 6.0) * 0.2, 0.25, zf >= 0 ? 1 : -1);
           }
         } else if (mode === "wave_crest") {
           // Sweeping cresting fluid/flame wave curling forward at top
           const crest = Math.max(0, ny) * Math.max(0, ny);
           const curlZ = crest * scale * 0.48 * curv + Math.cos(nx * 1.1 * curv) * scale * 0.16 * curv + sliceOff;
-          const curlY = ny * half - crest * scale * 0.14 * curv;
-          pt = [nx * half * 1.05, curlY, curlZ];
+          const curlY = ny * halfY - crest * scale * 0.14 * curv * aspectY;
+          pt = [nx * halfX * 1.05, curlY, curlZ];
           nrm = normalize3(nx * 0.2, 0.35 + crest * 0.4, 1.0);
         } else {
           // ribbon3d / burst3d / relief3d: bold 3D curved arc wrapping around MC character
@@ -315,13 +319,13 @@ function buildCurvedVoxelVolume(acc, scale, params, anchorType, mode) {
             const maxAng = 1.28 * curv;
             const ang = nx * maxAng;
             const sinMax = Math.max(0.22, Math.sin(maxAng));
-            const px = (Math.sin(ang) / sinMax) * half * 0.98 + Math.sin(ang) * sliceOff * 0.45;
-            const pz = (Math.cos(ang) - 0.56) * half * 0.82 * curv + Math.cos(ang) * sliceOff;
-            const py = ny * half + (1.0 - nx * nx) * scale * 0.06 * curv;
+            const px = (Math.sin(ang) / sinMax) * halfX * 0.98 + Math.sin(ang) * sliceOff * 0.45;
+            const pz = (Math.cos(ang) - 0.56) * halfX * 0.82 * curv + Math.cos(ang) * sliceOff;
+            const py = ny * halfY + (1.0 - nx * nx) * scale * 0.06 * curv;
             pt = [px, py, pz];
             nrm = normalize3(Math.sin(ang), ny * 0.2, Math.cos(ang));
           } else {
-            pt = [nx * half, ny * half, sliceOff];
+            pt = [nx * halfX, ny * halfY, sliceOff];
             nrm = [0, 0, zf >= 0 ? 1 : -1];
           }
         }
@@ -348,13 +352,17 @@ export function buildLayerPreviewMeshes(layer, scene, opts = {}) {
   const acc = createMeshAccumulator();
 
   if (!opts.proceduralOnly) {
-    buildCurvedVoxelVolume(acc, scale, params, anchorType, mode);
+    buildCurvedVoxelVolume(acc, scale, params, anchorType, mode, scene?.stage);
     return acc.finish({ mode, pixelVolume: true });
   }
 
   if (mode === "relief3d") {
-    buildCurvedVoxelVolume(acc, scale, params, anchorType, "relief3d");
+    buildCurvedVoxelVolume(acc, scale, params, anchorType, "relief3d", scene?.stage);
     return acc.finish({ mode: "relief3d", pixelVolume: true });
+  }
+
+  if (layer.kind === "composite") {
+    return acc.finish({ mode });
   }
 
   if (layer.kind === "ribbon") {
