@@ -102,7 +102,7 @@ export function inferAutoWirePort(fromType: string, toType: string, workspaceMod
   } else if (fromType === "texture") {
     if (isRibbonLike || toType === "composite") return "texture";
   } else if (fromType === "mc_shader" && workspaceMode === "3d") {
-    if (isRibbonLike || (isBodyLike && toType !== "emitter")) return "shader";
+    if (isRibbonLike || isBodyLike) return "shader";
   }
   return null;
 }

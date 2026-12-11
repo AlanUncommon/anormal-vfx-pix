@@ -159,11 +159,17 @@ const NodeThumb: React.FC<{ node: VfxNode; file: any; registry: any }> = React.m
   }
 
   if (node.type === "trait" || node.type === "mc_shader" || node.type === "mc_postfx") {
+    const badgeText =
+      node.type === "mc_shader"
+        ? `${node.data?.params?.meshMode ?? asset?.params?.meshMode?.value ?? "auto"} · ${node.data?.params?.scaleBlocks ?? asset?.params?.scaleBlocks?.value ?? 3.2}m`
+        : asset?.stage
+          ? t("thumb.stage", { stage: asset.stage })
+          : asset?.shaderKind || t("thumb.inspectorHint");
     return (
-      <div className="v2-node-thumb" style={{ padding: "0 10px", justifyContent: "space-between" }}>
-        <SlidersHorizontal size={15} color="var(--accent-lime)" />
-        <span style={{ fontSize: 10.5, color: "var(--text-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {asset?.stage ? t("thumb.stage", { stage: asset.stage }) : asset?.shaderKind || t("thumb.inspectorHint")}
+      <div className="v2-node-thumb" style={{ padding: "0 10px", justifyContent: "space-between", gap: 6 }}>
+        <SlidersHorizontal size={15} color="var(--accent-lime)" style={{ flexShrink: 0 }} />
+        <span className={node.type === "mc_shader" ? "mono" : undefined} style={{ fontSize: 10.5, color: "var(--text-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {badgeText}
         </span>
       </div>
     );

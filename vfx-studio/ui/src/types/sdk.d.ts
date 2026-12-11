@@ -28,10 +28,14 @@ declare module "@sdk/*" {
 
 declare module "@sdk/mc3d/stage-3d.js" {
   export class Stage3D {
+    canvas: HTMLCanvasElement;
     ok: boolean;
     constructor(canvas: HTMLCanvasElement);
+    getCompileStatus(): { ok: boolean; errors: string[]; backend: string };
     setScene(scene: any): void;
     setOptions(opts: any): void;
+    resetOrbit(): void;
     render(frame: number, timeSec: number, renderData: any): void;
+    destroy(): void;
   }
 }

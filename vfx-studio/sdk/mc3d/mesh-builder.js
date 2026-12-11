@@ -36,9 +36,36 @@ function applyLayerTransform(pt, params, anchorType) {
   return v;
 }
 
+function applyNormalTransform(nrm, params, anchorType) {
+  const pitch = ((params.tiltPitch || 0) * Math.PI) / 180;
+  const roll = ((params.tiltRoll || 0) * Math.PI) / 180;
+  let v = [nrm[0], nrm[1], nrm[2]];
+  if (anchorType === "ground" && !params.tiltPitch) {
+    v = rotZ(v, roll);
+  } else {
+    v = rotX(v, pitch);
+    v = rotZ(v, roll);
+  }
+  return normalize3(v[0], v[1], v[2]);
+}
+
 function normalize3(x, y, z) {
   const l = Math.hypot(x, y, z) || 1;
   return [x / l, y / l, z / l];
+}
+
+const VOLUMETRIC_MESH_MODES = new Set([
+  "sphere",
+  "dome",
+  "cylinder",
+  "beam3d",
+  "projectile3d",
+  "ground_ring",
+  "orbit3d"
+]);
+
+export function isVolumetricMeshMode(mode) {
+  return VOLUMETRIC_MESH_MODES.has(mode);
 }
 
 function createMeshAccumulator() {
@@ -61,6 +88,57 @@ function createMeshAccumulator() {
     },
     addQuad(a, b, c, d) {
       idx.push(a, b, c, a, c, d);
+    },
+    accumulateQuadNormal(ia, ib, ic, id) {
+      const ax = pos[ia * 3], ay = pos[ia * 3 + 1], az = pos[ia * 3 + 2];
+      const bx = pos[ib * 3], by = pos[ib * 3 + 1], bz = pos[ib * 3 + 2];
+      const cx = pos[ic * 3], cy = pos[ic * 3 + 1], cz = pos[ic * 3 + 2];
+      const dx = pos[id * 3], dy = pos[id * 3 + 1], dz = pos[id * 3 + 2];
+      const e1x = cx - ax, e1y = cy - ay, e1z = cz - az;
+      const e2x = bx - dx, e2y = by - dy, e2z = bz - dz;
+      const nx = e1y * e2z - e1z * e2y;
+      const ny = e1z * e2x - e1x * e2z;
+      const nz = e1x * e2y - e1y * e2x;
+      const nrm = normalize3(nx, ny, nz);
+      for (const vid of [ia, ib, ic, id]) {
+        norm[vid * 3] += nrm[0];
+        norm[vid * 3 + 1] += nrm[1];
+        norm[vid * 3 + 2] += nrm[2];
+      }
+    },
+    computeQuadNormal(ia, ib, ic) {
+      const ax = pos[ia * 3], ay = pos[ia * 3 + 1], az = pos[ia * 3 + 2];
+      const bx = pos[ib * 3], by = pos[ib * 3 + 1], bz = pos[ib * 3 + 2];
+      const cx = pos[ic * 3], cy = pos[ic * 3 + 1], cz = pos[ic * 3 + 2];
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+      return normalize3(
+        e1y * e2z - e1z * e2y,
+        e1z * e2x - e1x * e2z,
+        e1x * e2y - e1y * e2x
+      );
+    },
+    getPos(vid) {
+      const i = vid * 3;
+      return [pos[i], pos[i + 1], pos[i + 2]];
+    },
+    normalizeRange(startVid, endVid) {
+      for (let v = startVid; v < endVid; v++) {
+        const i = v * 3;
+        const l = Math.hypot(norm[i], norm[i + 1], norm[i + 2]);
+        if (l > 1e-6) {
+          norm[i] /= l;
+          norm[i + 1] /= l;
+          norm[i + 2] /= l;
+        } else {
+          norm[i] = 0;
+          norm[i + 1] = 0;
+          norm[i + 2] = 1;
+        }
+      }
+    },
+    getVertexCount() {
+      return pos.length / 3;
     },
     finish(meta = {}) {
       return {
@@ -213,131 +291,625 @@ function buildGroundDisc(acc, rx, rz, rings, segs, params, anchorType, kind = 0)
   }
 }
 
-function buildCurvedVoxelVolume(acc, scale, params, anchorType, mode) {
+function evalSculptedSurface(u, v, offsetN, scale, params, anchorType, mode, stage = null) {
+  const aspectX = clamp(stage?.aspectX ?? 1.0, 0.45, 2.2);
+  const aspectY = clamp(stage?.aspectY ?? 1.0, 0.45, 2.2);
   const half = scale * 0.56;
+  const halfX = half * aspectX;
+  const halfY = half * aspectY;
+  const nx = u * 2.0 - 1.0;
+  const ny = 1.0 - 2.0 * v;
   const curv = clamp(params.curvature ?? 0.55, 0.0, 1.2);
+
+  let basePt;
+  let baseNorm;
+
+  if (mode === "cone60") {
+    const az = nx * (Math.PI / 6) * Math.max(0.45, curv);
+    const dist = (0.18 + (1.0 - v) * 0.96) * scale * 0.65;
+    const rCone = dist * 0.58 * aspectX;
+    basePt = [Math.sin(az) * rCone, ny * halfY * (0.28 + 0.72 * (1.0 - v)), Math.cos(az) * dist - scale * 0.25];
+    baseNorm = normalize3(Math.sin(az), 0.35, Math.cos(az));
+  } else if (mode === "rupture") {
+    const jag = Math.sin(nx * 14.0) * scale * 0.045 * curv;
+    if (ny < 0.0) {
+      basePt = [nx * halfX + jag, 0.05, -ny * halfY * 0.85 + jag];
+      baseNorm = [0, 1, 0];
+    } else {
+      basePt = [nx * halfX + jag, ny * halfY * 1.15, jag];
+      baseNorm = normalize3(Math.sin(nx * 6.0) * 0.2, 0.25, 1.0);
+    }
+  } else if (mode === "wave_crest") {
+    const crest = Math.max(0, ny) * Math.max(0, ny);
+    const curlZ = crest * scale * 0.48 * curv + Math.cos(nx * 1.1 * curv) * scale * 0.16 * curv;
+    const curlY = ny * halfY - crest * scale * 0.14 * curv * aspectY;
+    basePt = [nx * halfX * 1.05, curlY, curlZ];
+    baseNorm = normalize3(nx * 0.2, 0.35 + crest * 0.4, 1.0);
+  } else if (mode === "relief3d" || curv <= 0.02) {
+    basePt = [nx * halfX, ny * halfY, 0.0];
+    baseNorm = [0, 0, 1];
+  } else {
+    const maxAng = 1.28 * curv;
+    const ang = nx * maxAng;
+    const sinMax = Math.max(0.22, Math.sin(maxAng));
+    const px = (Math.sin(ang) / sinMax) * halfX * 0.98;
+    const pz = (Math.cos(ang) - 0.56) * halfX * 0.82 * curv;
+    const py = ny * halfY + (1.0 - nx * nx) * scale * 0.06 * curv;
+    basePt = [px, py, pz];
+    baseNorm = normalize3(Math.sin(ang), ny * 0.14, Math.cos(ang));
+  }
+
+  const pt = [
+    basePt[0] + baseNorm[0] * offsetN,
+    basePt[1] + baseNorm[1] * offsetN,
+    basePt[2] + baseNorm[2] * offsetN
+  ];
+  return {
+    pos: applyLayerTransform(pt, params, anchorType),
+    norm: applyNormalTransform(baseNorm, params, anchorType)
+  };
+}
+
+/**
+ * True Watertight 3D Sculpted Voxel Solid (kind = 5) built directly from a rendered RGBA pixel frame.
+ * Eliminates floating/stacked slice gaps by constructing shared beveled Front/Back shells + 100% closed perimeter side-walls.
+ */
+export function buildVoxelSolidFromFrame(rgba, width, height, layer, scene) {
+  if (!rgba || width <= 0 || height <= 0) return null;
+  const alphaThr = 24;
+
+  let occupiedPx = 0;
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] >= alphaThr) occupiedPx++;
+  }
+  if (occupiedPx === 0) return null;
+
+  let step = Math.max(1, Math.ceil(Math.max(width, height) / 128));
+  while (occupiedPx / (step * step) > 3600) {
+    step++;
+  }
+
+  const buildGrid = s => {
+    const gw = Math.max(1, Math.ceil(width / s));
+    const gh = Math.max(1, Math.ceil(height / s));
+    const occ = new Uint8Array(gw * gh);
+    const lum = new Float32Array(gw * gh);
+    for (let cy = 0; cy < gh; cy++) {
+      const y0 = cy * s;
+      const y1 = Math.min(height, y0 + s);
+      for (let cx = 0; cx < gw; cx++) {
+        const x0 = cx * s;
+        const x1 = Math.min(width, x0 + s);
+        let bestA = -1;
+        let bestL = 0;
+        for (let py = y0; py < y1; py++) {
+          for (let px = x0; px < x1; px++) {
+            const off = (py * width + px) * 4;
+            const a = rgba[off + 3];
+            if (a > bestA) {
+              bestA = a;
+              bestL = (rgba[off] * 0.299 + rgba[off + 1] * 0.587 + rgba[off + 2] * 0.114) / 255;
+            }
+          }
+        }
+        const ci = cy * gw + cx;
+        if (bestA >= alphaThr) {
+          occ[ci] = 1;
+          lum[ci] = bestL;
+        }
+      }
+    }
+    let sideEdges = 0;
+    let occCount = 0;
+    for (let cy = 0; cy < gh; cy++) {
+      for (let cx = 0; cx < gw; cx++) {
+        const ci = cy * gw + cx;
+        if (!occ[ci]) continue;
+        occCount++;
+        if (cx === 0 || !occ[ci - 1]) sideEdges++;
+        if (cx === gw - 1 || !occ[ci + 1]) sideEdges++;
+        if (cy === 0 || !occ[ci - gw]) sideEdges++;
+        if (cy === gh - 1 || !occ[ci + gw]) sideEdges++;
+      }
+    }
+    return { gw, gh, occ, lum, occCount, sideEdges };
+  };
+
+  let grid = buildGrid(step);
+  // Extra guard so worst-case noisy checkerboard frames never exceed WebGL1 Uint16 vertex limit (65,535)
+  while (grid.occCount > 0 && grid.occCount * 8 + grid.sideEdges * 4 > 61000 && step < Math.max(width, height)) {
+    step++;
+    grid = buildGrid(step);
+  }
+  const { gw, gh, occ, lum } = grid;
+  if (grid.occCount === 0) return null;
+
+  // 2-pass Manhattan interior distance-to-edge transform
+  const dist = new Uint16Array(gw * gh);
+  const INF = 65535;
+  for (let cy = 0; cy < gh; cy++) {
+    for (let cx = 0; cx < gw; cx++) {
+      const ci = cy * gw + cx;
+      if (!occ[ci]) {
+        dist[ci] = 0;
+      } else {
+        const left = cx > 0 ? dist[ci - 1] : 0;
+        const up = cy > 0 ? dist[ci - gw] : 0;
+        dist[ci] = Math.min(INF, Math.min(left, up) + 1);
+      }
+    }
+  }
+  let maxDist = 1;
+  for (let cy = gh - 1; cy >= 0; cy--) {
+    for (let cx = gw - 1; cx >= 0; cx--) {
+      const ci = cy * gw + cx;
+      if (!occ[ci]) continue;
+      const right = cx < gw - 1 ? dist[ci + 1] : 0;
+      const down = cy < gh - 1 ? dist[ci + gw] : 0;
+      const d = Math.min(dist[ci], Math.min(right, down) + 1);
+      dist[ci] = d;
+      if (d > maxDist) maxDist = d;
+    }
+  }
+
+  const params = layer?.mcShader?.params || {};
+  const scale = params.scaleBlocks || 3.4;
+  const anchorType = scene?.anchorType || "weapon";
+  const mode = layer?.meshMode || "ribbon3d";
   const extrude = clamp(params.extrudeDepth ?? 0.18, 0.02, 0.45);
-  const thick = scale * extrude;
-  const sliceCount = mode === "relief3d" ? 9 : 7;
-  const segsU = 16;
-  const segsV = 16;
+  const baseHalfThick = scale * extrude * 0.5;
+  const normCap = clamp(maxDist, 2, 12);
 
-  // Beams / projectiles / cylinders: 3 crossed volumetric planes (0°, 60°, 120°) for full 360° 3D thickness
-  if (mode === "beam3d" || mode === "projectile3d" || mode === "cylinder") {
-    const angles = [0, Math.PI / 3, (Math.PI * 2) / 3];
-    for (let ai = 0; ai < angles.length; ai++) {
-      const ca = Math.cos(angles[ai]);
-      const sa = Math.sin(angles[ai]);
-      const localSlices = 3;
-      for (let k = 0; k < localSlices; k++) {
-        const zf = (k / (localSlices - 1) - 0.5) * 2.0;
-        const offN = zf * thick * 0.22;
-        const rows = [];
-        for (let r = 0; r <= segsV; r++) {
-          const v = r / segsV;
-          const ny = 1.0 - 2.0 * v; // v=0 top (+1), v=1 bottom (-1)
-          const row = [];
-          for (let c = 0; c <= segsU; c++) {
-            const u = c / segsU;
-            const nx = u * 2.0 - 1.0;
-            const lx = nx * half;
-            const ly = ny * half * ca - offN * sa;
-            const lz = ny * half * sa + offN * ca;
-            const p = applyLayerTransform([lx, ly, lz], params, anchorType);
-            const n = normalize3(0, -sa, ca);
-            row.push(acc.addVertex(p, n, u, v, k, 4, Math.abs(zf), zf));
-          }
-          rows.push(row);
-        }
-        for (let r = 0; r < segsV; r++) {
-          for (let c = 0; c < segsU; c++) {
-            acc.addQuad(rows[r][c], rows[r][c + 1], rows[r + 1][c + 1], rows[r + 1][c]);
+  const thickCell = new Float32Array(gw * gh);
+  const dNormCell = new Float32Array(gw * gh);
+  for (let i = 0; i < gw * gh; i++) {
+    if (!occ[i]) continue;
+    const dNorm = clamp(dist[i] / normCap, 0.0, 1.0);
+    dNormCell[i] = dNorm;
+    thickCell[i] = baseHalfThick * (0.28 + 0.72 * Math.sqrt(dNorm) * (0.72 + 0.28 * lum[i]));
+  }
+
+  const vw = gw + 1;
+  const vh = gh + 1;
+  const frontVids = new Int32Array(vw * vh).fill(-1);
+  const backVids = new Int32Array(vw * vh).fill(-1);
+  const acc = createMeshAccumulator();
+
+  for (let vy = 0; vy < vh; vy++) {
+    const v = vy / gh;
+    for (let vx = 0; vx < vw; vx++) {
+      let occAdj = 0;
+      let tSum = 0;
+      let dSum = 0;
+      const adjCoords = [
+        [vx - 1, vy - 1],
+        [vx, vy - 1],
+        [vx - 1, vy],
+        [vx, vy]
+      ];
+      for (let k = 0; k < 4; k++) {
+        const acx = adjCoords[k][0];
+        const acy = adjCoords[k][1];
+        if (acx >= 0 && acx < gw && acy >= 0 && acy < gh) {
+          const aci = acy * gw + acx;
+          if (occ[aci]) {
+            occAdj++;
+            tSum += thickCell[aci];
+            dSum += dNormCell[aci];
           }
         }
       }
+      if (occAdj === 0) continue;
+
+      const isInterior = occAdj === 4;
+      const cThick = isInterior ? tSum / 4 : 0.26 * baseHalfThick;
+      const bevelNorm = isInterior ? dSum / 4 : 0.08;
+      const u = vx / gw;
+      const vi = vy * vw + vx;
+      const evFront = evalSculptedSurface(u, v, cThick, scale, params, anchorType, mode, scene?.stage);
+      const evBack = evalSculptedSurface(u, v, -cThick, scale, params, anchorType, mode, scene?.stage);
+      frontVids[vi] = acc.addVertex(evFront.pos, [0, 0, 0], u, v, 0, 5, 0, bevelNorm);
+      backVids[vi] = acc.addVertex(evBack.pos, [0, 0, 0], u, v, 0, 5, 0, bevelNorm);
     }
-    return;
   }
 
-  // Emit slices strictly back-to-front (zf = -1 .. +1) for clean volumetric depth layering
-  for (let k = 0; k < sliceCount; k++) {
-    const zf = sliceCount > 1 ? (k / (sliceCount - 1) - 0.5) * 2.0 : 0.0;
-    const sliceOff = zf * thick * 0.5;
+  const shellVertCount = acc.getVertexCount();
+
+  // Emit Front & Back quads with exact outward CCW winding + accumulate smooth sculpted bevel normals
+  for (let cy = 0; cy < gh; cy++) {
+    for (let cx = 0; cx < gw; cx++) {
+      const ci = cy * gw + cx;
+      if (!occ[ci]) continue;
+      const v00 = cy * vw + cx;
+      const v10 = cy * vw + (cx + 1);
+      const v01 = (cy + 1) * vw + cx;
+      const v11 = (cy + 1) * vw + (cx + 1);
+
+      const f00 = frontVids[v00], f10 = frontVids[v10], f01 = frontVids[v01], f11 = frontVids[v11];
+      const b00 = backVids[v00], b10 = backVids[v10], b01 = backVids[v01], b11 = backVids[v11];
+
+      acc.addQuad(f00, f01, f11, f10);
+      acc.accumulateQuadNormal(f00, f01, f11, f10);
+
+      acc.addQuad(b00, b10, b11, b01);
+      acc.accumulateQuadNormal(b00, b10, b11, b01);
+    }
+  }
+  acc.normalizeRange(0, shellVertCount);
+
+  // Emit 100% watertight Perimeter Side-Wall Quads with flat outward normals & exact pixel-center UV
+  let sideWallQuads = 0;
+  const emitSideWall = (ia, ib, ic, id, uMid, vMid) => {
+    const nrm = acc.computeQuadNormal(ia, ib, ic);
+    const w0 = acc.addVertex(acc.getPos(ia), nrm, uMid, vMid, 0, 5, 1, 0.15);
+    const w1 = acc.addVertex(acc.getPos(ib), nrm, uMid, vMid, 0, 5, 1, 0.15);
+    const w2 = acc.addVertex(acc.getPos(ic), nrm, uMid, vMid, 0, 5, 1, 0.15);
+    const w3 = acc.addVertex(acc.getPos(id), nrm, uMid, vMid, 0, 5, 1, 0.15);
+    acc.addQuad(w0, w1, w2, w3);
+    sideWallQuads++;
+  };
+
+  for (let cy = 0; cy < gh; cy++) {
+    const vMid = (cy + 0.5) / gh;
+    for (let cx = 0; cx < gw; cx++) {
+      const ci = cy * gw + cx;
+      if (!occ[ci]) continue;
+      const uMid = (cx + 0.5) / gw;
+      const v00 = cy * vw + cx;
+      const v10 = cy * vw + (cx + 1);
+      const v01 = (cy + 1) * vw + cx;
+      const v11 = (cy + 1) * vw + (cx + 1);
+
+      const f00 = frontVids[v00], f10 = frontVids[v10], f01 = frontVids[v01], f11 = frontVids[v11];
+      const b00 = backVids[v00], b10 = backVids[v10], b01 = backVids[v01], b11 = backVids[v11];
+
+      if (cx === 0 || !occ[ci - 1]) emitSideWall(b00, b01, f01, f00, uMid, vMid);
+      if (cx === gw - 1 || !occ[ci + 1]) emitSideWall(f10, f11, b11, b10, uMid, vMid);
+      if (cy === 0 || !occ[ci - gw]) emitSideWall(b00, f00, f10, b10, uMid, vMid);
+      if (cy === gh - 1 || !occ[ci + gw]) emitSideWall(f01, b01, b11, f11, uMid, vMid);
+    }
+  }
+
+  return acc.finish({ mode, voxelSolid: true, sideWallQuads, step, gridW: gw, gridH: gh });
+}
+
+/**
+ * True 360° Closed Volumetric 3D Surfaces (kind = 6) for sphere / dome / cylinder / beam3d / projectile3d / ground_ring / orbit3d.
+ * Zero slice-stacking and zero crossed flat cards; seamlessly UV-mapped onto the animated pixel frame.
+ */
+export function buildVolumetric3dMesh(layer, scene) {
+  const params = layer?.mcShader?.params || {};
+  const scale = params.scaleBlocks || 3.4;
+  const anchorType = scene?.anchorType || "weapon";
+  const mode = layer?.meshMode || "sphere";
+  const aspectX = clamp(scene?.stage?.aspectX ?? 1.0, 0.45, 2.2);
+  const aspectY = clamp(scene?.stage?.aspectY ?? 1.0, 0.45, 2.2);
+  const half = scale * 0.56;
+  const halfX = half * aspectX;
+  const halfY = half * aspectY;
+  const acc = createMeshAccumulator();
+
+  const emitVertex = (pt, nrm, u, v, edgeMask = 0.0, bevel = 0.5) => {
+    const p = applyLayerTransform(pt, params, anchorType);
+    const n = applyNormalTransform(nrm, params, anchorType);
+    return acc.addVertex(p, n, u, v, 0, 6, edgeMask, bevel);
+  };
+
+  if (mode === "sphere") {
+    const rings = 20, segs = 28;
+    const rx = halfX * 0.85, ry = halfY * 0.85, rz = halfX * 0.85;
     const rows = [];
-
-    for (let r = 0; r <= segsV; r++) {
-      const v = r / segsV;
-      const ny = 1.0 - 2.0 * v; // v=0 is canvas top (+Y), v=1 is canvas bottom (-Y)
-      const row = [];
-      for (let c = 0; c <= segsU; c++) {
-        const u = c / segsU;
-        const nx = u * 2.0 - 1.0;
-        let pt;
-        let nrm;
-
-        if (mode === "ground_ring" || mode === "dome") {
-          const r2 = clamp(nx * nx + ny * ny, 0.0, 1.0);
-          const domeLift = (1.0 - r2) * scale * (mode === "dome" ? 0.38 : 0.12) * curv;
-          pt = [nx * half, 0.06 + domeLift + sliceOff, -ny * half];
-          nrm = normalize3(nx * 0.35 * curv, 1.0, -ny * 0.35 * curv);
-        } else if (mode === "sphere" || mode === "orbit3d") {
-          const ang = nx * 1.55 * Math.max(0.28, curv);
-          const rad = half * 0.90 + sliceOff;
-          pt = [Math.sin(ang) * rad, ny * half, Math.cos(ang) * rad - half * 0.32];
-          nrm = normalize3(Math.sin(ang), ny * 0.25, Math.cos(ang));
-        } else if (mode === "cone60") {
-          // 60° frontal shockwave cone expanding outward along +Z (anti-circle silhouette)
-          const az = nx * (Math.PI / 6) * Math.max(0.45, curv);
-          const dist = (0.18 + (1.0 - v) * 0.96) * scale * 0.65;
-          const rCone = dist * 0.58 + sliceOff;
-          pt = [Math.sin(az) * rCone, ny * half * (0.28 + 0.72 * (1.0 - v)), Math.cos(az) * dist - scale * 0.25];
-          nrm = normalize3(Math.sin(az), 0.35, Math.cos(az));
-        } else if (mode === "rupture") {
-          // Fault-line ground fissure + vertical energy eruption wall
-          const jag = Math.sin(nx * 14.0) * scale * 0.045 * curv;
-          if (ny < 0.0) {
-            pt = [nx * half + jag, 0.05 + sliceOff * 0.4, -ny * half * 0.85 + jag];
-            nrm = [0, 1, 0];
-          } else {
-            pt = [nx * half + jag, ny * half * 1.15, sliceOff + jag];
-            nrm = normalize3(Math.sin(nx * 6.0) * 0.2, 0.25, zf >= 0 ? 1 : -1);
-          }
-        } else if (mode === "wave_crest") {
-          // Sweeping cresting fluid/flame wave curling forward at top
-          const crest = Math.max(0, ny) * Math.max(0, ny);
-          const curlZ = crest * scale * 0.48 * curv + Math.cos(nx * 1.1 * curv) * scale * 0.16 * curv + sliceOff;
-          const curlY = ny * half - crest * scale * 0.14 * curv;
-          pt = [nx * half * 1.05, curlY, curlZ];
-          nrm = normalize3(nx * 0.2, 0.35 + crest * 0.4, 1.0);
-        } else {
-          // ribbon3d / burst3d / relief3d: bold 3D curved arc wrapping around MC character
-          if (curv > 0.02 && mode !== "relief3d") {
-            const maxAng = 1.28 * curv;
-            const ang = nx * maxAng;
-            const sinMax = Math.max(0.22, Math.sin(maxAng));
-            const px = (Math.sin(ang) / sinMax) * half * 0.98 + Math.sin(ang) * sliceOff * 0.45;
-            const pz = (Math.cos(ang) - 0.56) * half * 0.82 * curv + Math.cos(ang) * sliceOff;
-            const py = ny * half + (1.0 - nx * nx) * scale * 0.06 * curv;
-            pt = [px, py, pz];
-            nrm = normalize3(Math.sin(ang), ny * 0.2, Math.cos(ang));
-          } else {
-            pt = [nx * half, ny * half, sliceOff];
-            nrm = [0, 0, zf >= 0 ? 1 : -1];
-          }
-        }
-
-        const worldPt = applyLayerTransform(pt, params, anchorType);
-        row.push(acc.addVertex(worldPt, nrm, u, v, k, 4, Math.abs(zf), zf));
+    for (let r = 0; r <= rings; r++) {
+      const v = r / rings;
+      const phi = v * Math.PI;
+      const sinP = Math.sin(phi), cosP = Math.cos(phi);
+      const ring = [];
+      for (let s = 0; s <= segs; s++) {
+        const u = s / segs;
+        const theta = u * Math.PI * 2;
+        const lx = sinP * Math.cos(theta) * rx;
+        const ly = cosP * ry;
+        const lz = sinP * Math.sin(theta) * rz;
+        ring.push(emitVertex([lx, ly, lz], normalize3(lx / rx, ly / ry, lz / rz), u, v, sinP, sinP));
       }
-      rows.push(row);
+      rows.push(ring);
     }
-
-    for (let r = 0; r < segsV; r++) {
-      for (let c = 0; c < segsU; c++) {
-        acc.addQuad(rows[r][c], rows[r][c + 1], rows[r + 1][c + 1], rows[r + 1][c]);
+    for (let r = 0; r < rings; r++) {
+      for (let s = 0; s < segs; s++) {
+        acc.addQuad(rows[r][s], rows[r + 1][s], rows[r + 1][s + 1], rows[r][s + 1]);
       }
+    }
+    return acc.finish({ mode, volumetric3d: true });
+  }
+
+  if (mode === "dome") {
+    const domeParams = params.elevation !== undefined ? params : { ...params, elevation: 0.05 };
+    const domeElev = domeParams.elevation ?? 0.05;
+    const pSave = { ...params, elevation: domeElev };
+    const emitDomeV = (pt, nrm, u, v, edgeMask = 0.0, bevel = 0.5) =>
+      acc.addVertex(applyLayerTransform(pt, pSave, anchorType), applyNormalTransform(nrm, pSave, anchorType), u, v, 0, 6, edgeMask, bevel);
+
+    const rings = 16, segs = 32;
+    const rx = halfX * 1.05, ry = halfY * 0.92, rz = halfX * 1.05;
+    const rows = [];
+    for (let r = 0; r <= rings; r++) {
+      const rf = r / rings;
+      const phi = rf * Math.PI * 0.5;
+      const sinP = Math.sin(phi), cosP = Math.cos(phi);
+      const ring = [];
+      for (let s = 0; s <= segs; s++) {
+        const sf = s / segs;
+        const theta = sf * Math.PI * 2;
+        const ct = Math.cos(theta), st = Math.sin(theta);
+        const lx = sinP * ct * rx;
+        const ly = cosP * ry;
+        const lz = sinP * st * rz;
+        const u = clamp(0.5 + 0.5 * sinP * ct, 0.002, 0.998);
+        const v = clamp(0.5 + 0.5 * sinP * st, 0.002, 0.998);
+        ring.push(emitDomeV([lx, ly, lz], normalize3(lx / rx, ly / ry, lz / rz), u, v, sinP, cosP));
+      }
+      rows.push(ring);
+    }
+    // Beveled base skirt for closed dome silhouette
+    const skirtRow = [];
+    for (let s = 0; s <= segs; s++) {
+      const sf = s / segs;
+      const theta = sf * Math.PI * 2;
+      const ct = Math.cos(theta), st = Math.sin(theta);
+      const u = clamp(0.5 + 0.5 * ct, 0.002, 0.998);
+      const v = clamp(0.5 + 0.5 * st, 0.002, 0.998);
+      skirtRow.push(emitDomeV([ct * rx * 0.98, -0.02, st * rz * 0.98], normalize3(ct, -0.4, st), u, v, 1.0, 0.1));
+    }
+    rows.push(skirtRow);
+    for (let r = 0; r < rows.length - 1; r++) {
+      for (let s = 0; s < segs; s++) {
+        acc.addQuad(rows[r][s], rows[r + 1][s], rows[r + 1][s + 1], rows[r][s + 1]);
+      }
+    }
+    return acc.finish({ mode, volumetric3d: true });
+  }
+
+  if (mode === "cylinder") {
+    const rings = 16, segs = 32;
+    const rad = scale * 0.42 * aspectX;
+    const rows = [];
+    for (let r = 0; r <= rings; r++) {
+      const v = r / rings;
+      const ny = 1.0 - 2.0 * v;
+      const taper = 0.88 + 0.22 * (1.0 - v);
+      const ring = [];
+      for (let s = 0; s <= segs; s++) {
+        const u = s / segs;
+        const theta = u * Math.PI * 2;
+        const ct = Math.cos(theta), st = Math.sin(theta);
+        ring.push(emitVertex([ct * rad * taper, ny * halfY, st * rad * taper], [ct, 0.08, st], u, v, 0.5, 1.0));
+      }
+      rows.push(ring);
+    }
+    for (let r = 0; r < rings; r++) {
+      for (let s = 0; s < segs; s++) {
+        acc.addQuad(rows[r][s], rows[r + 1][s], rows[r + 1][s + 1], rows[r][s + 1]);
+      }
+    }
+    return acc.finish({ mode, volumetric3d: true });
+  }
+
+  if (mode === "beam3d") {
+    const cfg = { ...BEAM_DEFAULTS, ...(layer?.data || {}) };
+    const reach = scale * 1.45 * aspectX;
+    const rad = clamp((cfg.width || 14) / 28, 0.14, 0.75) * (scale / 3.4) * aspectY;
+    const z0 = -reach * 0.45;
+    const z1 = reach * 0.55;
+    const emitBeamTube = (rStart, rEnd, rings, segs, edgeVal) => {
+      const rows = [];
+      for (let i = 0; i <= rings; i++) {
+        const u = i / rings;
+        const z = lerp(z0, z1, u);
+        const radCur = lerp(rStart, rEnd, u);
+        const ring = [];
+        for (let j = 0; j <= segs; j++) {
+          const theta = (j / segs) * Math.PI * 2;
+          const ct = Math.cos(theta), st = Math.sin(theta);
+          const vUv = clamp(0.5 + 0.42 * st, 0.01, 0.99);
+          ring.push(emitVertex([ct * radCur, st * radCur, z], [ct, st, 0], u, vUv, edgeVal, 1.0));
+        }
+        rows.push(ring);
+      }
+      for (let i = 0; i < rings; i++) {
+        for (let j = 0; j < segs; j++) {
+          acc.addQuad(rows[i][j], rows[i + 1][j], rows[i + 1][j + 1], rows[i][j + 1]);
+        }
+      }
+    };
+    emitBeamTube(rad * 0.95, rad * 1.08, 24, 20, 0.2);
+    emitBeamTube(rad * 0.44, rad * 0.48, 16, 12, 0.9);
+    // Muzzle gather sphere at z0
+    const mRows = [];
+    for (let r = 0; r <= 8; r++) {
+      const phi = (r / 8) * Math.PI;
+      const sp = Math.sin(phi), cp = Math.cos(phi);
+      const ring = [];
+      for (let s = 0; s <= 14; s++) {
+        const th = (s / 14) * Math.PI * 2;
+        const nx = sp * Math.cos(th), ny = cp, nz = sp * Math.sin(th);
+        ring.push(emitVertex([nx * rad * 1.15, ny * rad * 1.15, z0 + nz * rad * 1.15], [nx, ny, nz], 0.12, 0.5 + 0.35 * ny, 0.85, 1.0));
+      }
+      mRows.push(ring);
+    }
+    for (let r = 0; r < 8; r++) {
+      for (let s = 0; s < 14; s++) acc.addQuad(mRows[r][s], mRows[r + 1][s], mRows[r + 1][s + 1], mRows[r][s + 1]);
+    }
+    // Impact flare cone at z1
+    const cRows = [];
+    for (let r = 0; r <= 3; r++) {
+      const f = r / 3;
+      const cz = lerp(z1 - rad * 0.5, z1 + rad * 0.4, f);
+      const cr = lerp(rad * 1.8, rad * 0.15, f);
+      const ring = [];
+      for (let s = 0; s <= 18; s++) {
+        const th = (s / 18) * Math.PI * 2;
+        const ct = Math.cos(th), st = Math.sin(th);
+        ring.push(emitVertex([ct * cr, st * cr, cz], normalize3(ct, st, 0.6), 0.92, clamp(0.5 + 0.42 * st, 0.01, 0.99), 0.85, 1.0));
+      }
+      cRows.push(ring);
+    }
+    for (let r = 0; r < 3; r++) {
+      for (let s = 0; s < 18; s++) acc.addQuad(cRows[r][s], cRows[r + 1][s], cRows[r + 1][s + 1], cRows[r][s + 1]);
+    }
+    return acc.finish({ mode, volumetric3d: true });
+  }
+
+  if (mode === "projectile3d") {
+    const cfg = { ...PROJECTILE_DEFAULTS, ...(layer?.data || {}) };
+    const reach = scale * 1.45 * aspectX;
+    const z0 = -reach * 0.48;
+    const z1 = reach * 0.45;
+    const rHead = clamp((cfg.headRadius || 6) / 14, 0.14, 0.6) * (scale / 3.2) * aspectY;
+    const rings = 24, segs = 18;
+    const rows = [];
+    for (let i = 0; i <= rings; i++) {
+      const u = i / rings;
+      const z = lerp(z0, z1, u);
+      const radCur = Math.max(0.02, rHead * Math.pow(u, 0.65));
+      const ring = [];
+      for (let j = 0; j <= segs; j++) {
+        const theta = (j / segs) * Math.PI * 2;
+        const ct = Math.cos(theta), st = Math.sin(theta);
+        const vUv = clamp(0.5 + 0.42 * st, 0.01, 0.99);
+        ring.push(emitVertex([ct * radCur, st * radCur, z], normalize3(ct, st, -0.25), u, vUv, u, u));
+      }
+      rows.push(ring);
+    }
+    for (let i = 0; i < rings; i++) {
+      for (let j = 0; j < segs; j++) acc.addQuad(rows[i][j], rows[i + 1][j], rows[i + 1][j + 1], rows[i][j + 1]);
+    }
+    // Sculpted closed 3D warhead sphere at z1
+    const hRows = [];
+    for (let r = 0; r <= 14; r++) {
+      const phi = (r / 14) * Math.PI;
+      const sp = Math.sin(phi), cp = Math.cos(phi);
+      const ring = [];
+      for (let s = 0; s <= 18; s++) {
+        const th = (s / 18) * Math.PI * 2;
+        const nx = sp * Math.cos(th), ny = cp, nz = sp * Math.sin(th);
+        ring.push(emitVertex([nx * rHead * 1.15, ny * rHead * 1.15, z1 + nz * rHead * 1.15], [nx, ny, nz], 0.88, clamp(0.5 + 0.42 * ny, 0.01, 0.99), 1.0, 1.0));
+      }
+      hRows.push(ring);
+    }
+    for (let r = 0; r < 14; r++) {
+      for (let s = 0; s < 18; s++) acc.addQuad(hRows[r][s], hRows[r + 1][s], hRows[r + 1][s + 1], hRows[r][s + 1]);
+    }
+    return acc.finish({ mode, volumetric3d: true });
+  }
+
+  if (mode === "ground_ring") {
+    const gParams = params.elevation !== undefined ? params : { ...params, elevation: 0.04 };
+    const emitG = (pt, nrm, u, v, edgeMask, bevel) =>
+      acc.addVertex(applyLayerTransform(pt, gParams, anchorType), applyNormalTransform(nrm, gParams, anchorType), u, v, 0, 6, edgeMask, bevel);
+    const rings = 12, segs = 32;
+    const rx = halfX * 1.08, rz = halfY * 1.08;
+    const lipH = scale * 0.05;
+    const rows = [];
+    for (let r = 0; r <= rings; r++) {
+      const rf = r / rings;
+      const ring = [];
+      for (let s = 0; s <= segs; s++) {
+        const a = (s / segs) * Math.PI * 2;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const lipBump = rf > 0.85 ? Math.sin(((rf - 0.85) / 0.15) * Math.PI) * lipH : 0;
+        const uvU = clamp(0.5 + 0.5 * ca * rf, 0.002, 0.998);
+        const uvV = clamp(0.5 + 0.5 * sa * rf, 0.002, 0.998);
+        const nrm = rf > 0.9 ? normalize3(ca * 0.4, 1.0, sa * 0.4) : [0, 1, 0];
+        ring.push(emitG([ca * rx * rf, 0.04 + lipBump, sa * rz * rf], nrm, uvU, uvV, rf, lipBump > 0 ? 1.0 : 0.4));
+      }
+      rows.push(ring);
+    }
+    for (let r = 0; r < rings; r++) {
+      for (let s = 0; s < segs; s++) acc.addQuad(rows[r][s], rows[r + 1][s], rows[r + 1][s + 1], rows[r][s + 1]);
+    }
+    return acc.finish({ mode, volumetric3d: true });
+  }
+
+  // orbit3d: closed 360° tilted 3D orbital torus/band around caster
+  const majSegs = 48, minSegs = 10;
+  const R = halfX * 0.92;
+  const rTube = scale * 0.14;
+  const rows = [];
+  for (let i = 0; i <= majSegs; i++) {
+    const u = i / majSegs;
+    const a = u * Math.PI * 2;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const tiltY = Math.sin(a * 2.0) * scale * 0.12;
+    const ring = [];
+    for (let j = 0; j <= minSegs; j++) {
+      const phi = (j / minSegs) * Math.PI * 2;
+      const cp = Math.cos(phi), sp = Math.sin(phi);
+      const rad = R + cp * rTube;
+      const lx = ca * rad;
+      const ly = tiltY + sp * rTube;
+      const lz = sa * rad;
+      const n = normalize3(ca * cp, sp, sa * cp);
+      ring.push(emitVertex([lx, ly, lz], n, u, clamp(0.5 + 0.45 * sp, 0.01, 0.99), Math.abs(cp), 0.7));
+    }
+    rows.push(ring);
+  }
+  for (let i = 0; i < majSegs; i++) {
+    for (let j = 0; j < minSegs; j++) acc.addQuad(rows[i][j], rows[i + 1][j], rows[i + 1][j + 1], rows[i][j + 1]);
+  }
+  return acc.finish({ mode: "orbit3d", volumetric3d: true });
+}
+
+function buildClosedLenticularFallbackMesh(acc, scale, params, anchorType, mode, stage = null) {
+  const segsU = 16, segsV = 16;
+  const extrude = clamp(params.extrudeDepth ?? 0.18, 0.02, 0.45);
+  const halfThick = scale * extrude * 0.5;
+  const vw = segsU + 1, vh = segsV + 1;
+  const frontVids = new Int32Array(vw * vh);
+  const backVids = new Int32Array(vw * vh);
+
+  for (let r = 0; r <= segsV; r++) {
+    const v = r / segsV;
+    const sv = Math.sin(v * Math.PI);
+    for (let c = 0; c <= segsU; c++) {
+      const u = c / segsU;
+      const bevel = 0.28 + 0.72 * Math.sin(u * Math.PI) * sv;
+      const off = halfThick * bevel;
+      const vi = r * vw + c;
+      const evF = evalSculptedSurface(u, v, off, scale, params, anchorType, mode, stage);
+      const evB = evalSculptedSurface(u, v, -off, scale, params, anchorType, mode, stage);
+      frontVids[vi] = acc.addVertex(evF.pos, evF.norm, u, v, 0, 5, 0, bevel);
+      backVids[vi] = acc.addVertex(evB.pos, [-evB.norm[0], -evB.norm[1], -evB.norm[2]], u, v, 0, 5, 0, bevel);
     }
   }
+  for (let r = 0; r < segsV; r++) {
+    for (let c = 0; c < segsU; c++) {
+      const v00 = r * vw + c, v10 = v00 + 1, v01 = v00 + vw, v11 = v01 + 1;
+      acc.addQuad(frontVids[v00], frontVids[v01], frontVids[v11], frontVids[v10]);
+      acc.addQuad(backVids[v00], backVids[v10], backVids[v11], backVids[v01]);
+    }
+  }
+  const seal = (ia, ib, ic, id, u, v) => {
+    const nrm = acc.computeQuadNormal(ia, ib, ic);
+    const w0 = acc.addVertex(acc.getPos(ia), nrm, u, v, 0, 5, 1, 0.2);
+    const w1 = acc.addVertex(acc.getPos(ib), nrm, u, v, 0, 5, 1, 0.2);
+    const w2 = acc.addVertex(acc.getPos(ic), nrm, u, v, 0, 5, 1, 0.2);
+    const w3 = acc.addVertex(acc.getPos(id), nrm, u, v, 0, 5, 1, 0.2);
+    acc.addQuad(w0, w1, w2, w3);
+  };
+  for (let c = 0; c < segsU; c++) {
+    const uMid = (c + 0.5) / segsU;
+    // Top row (r = 0) & bottom row (r = segsV)
+    seal(backVids[c], frontVids[c], frontVids[c + 1], backVids[c + 1], uMid, 0.02);
+    const bRow = segsV * vw;
+    seal(frontVids[bRow + c], backVids[bRow + c], backVids[bRow + c + 1], frontVids[bRow + c + 1], uMid, 0.98);
+  }
+  for (let r = 0; r < segsV; r++) {
+    const vMid = (r + 0.5) / segsV;
+    const r0 = r * vw, r1 = (r + 1) * vw;
+    seal(backVids[r0], backVids[r1], frontVids[r1], frontVids[r0], 0.02, vMid);
+    seal(frontVids[r0 + segsU], frontVids[r1 + segsU], backVids[r1 + segsU], backVids[r0 + segsU], 0.98, vMid);
+  }
+  return acc.finish({ mode, voxelSolid: true });
 }
 
 export function buildLayerPreviewMeshes(layer, scene, opts = {}) {
@@ -348,13 +920,18 @@ export function buildLayerPreviewMeshes(layer, scene, opts = {}) {
   const acc = createMeshAccumulator();
 
   if (!opts.proceduralOnly) {
-    buildCurvedVoxelVolume(acc, scale, params, anchorType, mode);
-    return acc.finish({ mode, pixelVolume: true });
+    if (isVolumetricMeshMode(mode)) {
+      return buildVolumetric3dMesh(layer, scene);
+    }
+    return buildClosedLenticularFallbackMesh(acc, scale, params, anchorType, mode, scene?.stage);
   }
 
   if (mode === "relief3d") {
-    buildCurvedVoxelVolume(acc, scale, params, anchorType, "relief3d");
-    return acc.finish({ mode: "relief3d", pixelVolume: true });
+    return buildClosedLenticularFallbackMesh(acc, scale, params, anchorType, "relief3d", scene?.stage);
+  }
+
+  if (layer.kind === "composite") {
+    return acc.finish({ mode });
   }
 
   if (layer.kind === "ribbon") {
@@ -600,29 +1177,57 @@ export function buildBedrockPolyMeshGeo(identifier, bounds = { width: 10, height
     ]);
   }
 
-  // Kind 0: 16x16 x 5-slice curved 3D pixel-art voxel volume (POSITION.x/16 = u, POSITION.z/16 = v, POSITION.y = slice 0..4)
+  // Kind 0: Watertight closed 20x20 curved lenticular 3D shell (Front y=+1, Back y=-1 + 4 closed border skirts)
   const u0 = +(0.25 / 64.0).toFixed(6);
-  const gridU = 16, gridV = 16, slices = 5;
+  const gridU = 20, gridV = 20;
   const stride0 = gridU + 1;
-  for (let sl = 0; sl < slices; sl++) {
-    const baseSl = positions.length;
-    for (let r = 0; r <= gridV; r++) {
-      const vz = +((r / gridV) * 16.0).toFixed(5);
-      for (let c = 0; c <= gridU; c++) {
-        const ux = +((c / gridU) * 16.0).toFixed(5);
-        positions.push([ux, sl, vz]);
-        uvs.push([u0, +(r / gridV).toFixed(5)]);
-      }
+  const frontBase = positions.length;
+  for (let r = 0; r <= gridV; r++) {
+    const vz = +((r / gridV) * 16.0).toFixed(5);
+    for (let c = 0; c <= gridU; c++) {
+      const ux = +((c / gridU) * 16.0).toFixed(5);
+      positions.push([ux, 1.0, vz]);
+      uvs.push([u0, +(r / gridV).toFixed(5)]);
     }
-    for (let r = 0; r < gridV; r++) {
-      for (let c = 0; c < gridU; c++) {
-        const a = baseSl + r * stride0 + c;
-        const b = a + 1;
-        const cc = a + stride0 + 1;
-        const d = a + stride0;
-        polys.push([[a, 0, a], [b, 0, b], [cc, 0, cc], [d, 0, d]]);
-      }
+  }
+  const backBase = positions.length;
+  for (let r = 0; r <= gridV; r++) {
+    const vz = +((r / gridV) * 16.0).toFixed(5);
+    for (let c = 0; c <= gridU; c++) {
+      const ux = +((c / gridU) * 16.0).toFixed(5);
+      positions.push([ux, -1.0, vz]);
+      uvs.push([u0, +(r / gridV).toFixed(5)]);
     }
+  }
+  const pushIndexedQuad = (ia, ib, ic, id) => {
+    polys.push([[ia, 0, ia], [ib, 0, ib], [ic, 0, ic], [id, 0, id]]);
+  };
+  for (let r = 0; r < gridV; r++) {
+    for (let c = 0; c < gridU; c++) {
+      const f00 = frontBase + r * stride0 + c;
+      const f10 = f00 + 1;
+      const f01 = f00 + stride0;
+      const f11 = f01 + 1;
+      pushIndexedQuad(f00, f01, f11, f10);
+
+      const b00 = backBase + r * stride0 + c;
+      const b10 = b00 + 1;
+      const b01 = b00 + stride0;
+      const b11 = b01 + 1;
+      pushIndexedQuad(b00, b10, b11, b01);
+    }
+  }
+  // 4 watertight border skirts closing Front (y=+1) directly to Back (y=-1)
+  for (let c = 0; c < gridU; c++) {
+    pushIndexedQuad(backBase + c, frontBase + c, frontBase + c + 1, backBase + c + 1);
+    const bot = gridV * stride0 + c;
+    pushIndexedQuad(frontBase + bot, backBase + bot, backBase + bot + 1, frontBase + bot + 1);
+  }
+  for (let r = 0; r < gridV; r++) {
+    const r0 = r * stride0;
+    const r1 = (r + 1) * stride0;
+    pushIndexedQuad(backBase + r0, backBase + r1, frontBase + r1, frontBase + r0);
+    pushIndexedQuad(frontBase + r0 + gridU, frontBase + r1 + gridU, backBase + r1 + gridU, backBase + r0 + gridU);
   }
 
   // Kind 1: 48 independent spark/shard quads (POSITION.y = slot 0..47)
@@ -639,9 +1244,9 @@ export function buildBedrockPolyMeshGeo(identifier, bounds = { width: 10, height
   // Kind 2: 1 localized flare/star billboard quad
   pushQuad([0.0, 0.0, 0.0], [16.0, 0.0, 0.0], [16.0, 0.0, 16.0], [0.0, 0.0, 16.0], 2);
 
-  // Kind 3: 24x12 closed parametric sphere/shell/tube grid (s: 0..16, w: 0..16)
+  // Kind 3: 32x16 continuous closed parametric 3D surface grid (s: 0..16, w: 0..16)
   const u3 = +(3.25 / 64.0).toFixed(6);
-  const r3 = 12, s3 = 24;
+  const r3 = 16, s3 = 32;
   const base3 = positions.length;
   for (let r = 0; r <= r3; r++) {
     const wz = +((r / r3) * 16.0).toFixed(5);

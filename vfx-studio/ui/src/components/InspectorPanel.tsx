@@ -125,7 +125,7 @@ export const InspectorPanel: React.FC = () => {
     );
   };
 
-  const setTraitParam = (key: string, val: number) => {
+  const setNodeParam = (key: string, val: number | string, rebake: "full" | "preview" | "none" = "full") => {
     mutateActiveFile(
       f => {
         const found = findNodeOrChild(f.graph.nodes, node.id);
@@ -135,7 +135,7 @@ export const InspectorPanel: React.FC = () => {
           params: { ...(found.node.data?.params || {}), [key]: val }
         };
       },
-      { pushUndo: true, rebake: "full" }
+      { pushUndo: true, rebake }
     );
   };
 
@@ -568,7 +568,7 @@ export const InspectorPanel: React.FC = () => {
                         max={spec.max}
                         step={spec.step}
                         value={val}
-                        onChange={e => setTraitParam(k, Number(e.target.value))}
+                        onChange={e => setNodeParam(k, Number(e.target.value), "full")}
                       />
                     </div>
                   );
@@ -600,6 +600,99 @@ export const InspectorPanel: React.FC = () => {
                 </button>
               )}
             </div>
+          </>
+        )}
+
+        {/* MC 3D Shader & 5-Pass Post-Process Parameter Editor */}
+        {(node.type === "mc_shader" || node.type === "mc_postfx") && (
+          <>
+            <div className="v2-field">
+              <label>{node.type === "mc_shader" ? t("inspector.mcShaderPresetLabel") : t("inspector.mcPostfxPresetLabel")}</label>
+              <select
+                className="v2-select"
+                value={node.data?.assetId || ""}
+                onChange={e => {
+                  const nextDef = registry?.get(node.type, e.target.value);
+                  const nextParams: Record<string, any> = {};
+                  if (nextDef?.params) {
+                    for (const [k, sp] of Object.entries<any>(nextDef.params)) nextParams[k] = sp.value;
+                  }
+                  setNodeData({ assetId: e.target.value, name: nextDef?.name || e.target.value, params: nextParams }, "none");
+                }}
+              >
+                {(registry?.list(node.type) || []).map((item: any) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {assetDef?.description && (
+              <div style={{ fontSize: 10.5, color: "var(--text-3)", lineHeight: 1.45 }}>
+                {assetDef.description}
+              </div>
+            )}
+
+            {assetDef?.params && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {Object.entries<any>(assetDef.params).map(([k, spec]) => {
+                  const val = node.data?.params?.[k] ?? spec.value;
+                  if (spec.type === "select") {
+                    return (
+                      <div className="v2-field" key={k}>
+                        <label>
+                          <span>{spec.label || k}</span>
+                        </label>
+                        <select
+                          className="v2-select"
+                          value={String(val)}
+                          onChange={e => setNodeParam(k, e.target.value, "none")}
+                        >
+                          {(spec.options || []).map((opt: any) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="v2-field" key={k}>
+                      <label>
+                        <span>{spec.label || k}</span>
+                        <span className="mono">{val}</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={spec.min}
+                        max={spec.max}
+                        step={spec.step}
+                        value={Number(val)}
+                        onChange={e => setNodeParam(k, Number(e.target.value), "none")}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {assetDef?.params && (
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  className="v2-btn sm"
+                  onClick={() => {
+                    const defaults: Record<string, any> = {};
+                    for (const [k, sp] of Object.entries<any>(assetDef.params)) defaults[k] = sp.value;
+                    setNodeData({ params: defaults }, "none");
+                  }}
+                >
+                  <RotateCcw size={11} />
+                  <span>{t("inspector.resetBtn")}</span>
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>

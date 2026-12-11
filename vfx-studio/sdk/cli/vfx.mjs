@@ -87,10 +87,10 @@ function downsampleBox(src, W, H, outW, outH) {
   return out;
 }
 
-// @section mc:atlas | 把 F×F 帧序列纵向拼成 F×(F*N) 垂直条带图集
-function stackVertical(frames, F) {
-  const out = new Uint8Array(F * (F * frames.length) * 4);
-  for (let i = 0; i < frames.length; i++) out.set(frames[i], i * F * F * 4);
+// @section mc:atlas | 把 W×H 帧序列纵向拼成 W×(H*N) 垂直条带图集
+function stackVertical(frames, frameW, frameH = frameW) {
+  const out = new Uint8Array(frameW * (frameH * frames.length) * 4);
+  for (let i = 0; i < frames.length; i++) out.set(frames[i], i * frameW * frameH * 4);
   return out;
 }
 
@@ -158,8 +158,11 @@ function buildAnchorTargets(headMap, frameCount) {
 }
 
 // @section mc:particle-json | 生成 Bedrock flipbook 粒子定义（按网易/基岩实机规范校准）
-function buildFlipbookParticle({ ns, name, frameSize, frameCount, fps, size, material, texturePath, maxFrameMode }) {
+function buildFlipbookParticle({ ns, name, frameSize, frameW = frameSize, frameH = frameSize, frameCount, fps, size, material, texturePath, maxFrameMode }) {
   const duration = frameCount / fps;
+  const maxSide = Math.max(1, frameW, frameH);
+  const sizeW = +(size * frameW / maxSide).toFixed(4);
+  const sizeH = +(size * frameH / maxSide).toFixed(4);
   return {
     format_version: "1.10.0",
     particle_effect: {
@@ -176,15 +179,15 @@ function buildFlipbookParticle({ ns, name, frameSize, frameCount, fps, size, mat
         "minecraft:particle_initial_speed": 0,
         "minecraft:particle_motion_dynamic": { linear_acceleration: [0, 0, 0], linear_drag_coefficient: 0 },
         "minecraft:particle_appearance_billboard": {
-          size: [size, size],
+          size: [sizeW, sizeH],
           facing_camera_mode: "rotate_xyz",
           uv: {
-            texture_width: frameSize,
-            texture_height: frameSize * frameCount,
+            texture_width: frameW,
+            texture_height: frameH * frameCount,
             flipbook: {
               base_UV: [0, 0],
-              size_UV: [frameSize, frameSize],
-              step_UV: [0, frameSize],
+              size_UV: [frameW, frameH],
+              step_UV: [0, frameH],
               frames_per_second: fps,
               max_frame: maxFrameMode === "index" ? frameCount - 1 : frameCount,
               stretch_to_lifetime: true,
@@ -238,7 +241,9 @@ function convertVfxToMc({ srcFile, root, opts, reg }) {
   const res = renderClip(proj, r2);
 
   const W = res.width, H = res.height, N = res.frameCount;
-  const frameSize = opts.frameSize;
+  const maxSrc = Math.max(1, W, H);
+  const frameW = Math.max(8, Math.round((opts.frameSize * W) / maxSrc));
+  const frameH = Math.max(8, Math.round((opts.frameSize * H) / maxSrc));
   const fps = opts.fps || res.fps;
   const baseName = (opts.name || path.basename(srcFile).replace(/\.vfx\.json$/, "")).replace(/[^A-Za-z0-9_]/g, "_");
   const ns = opts.ns;
@@ -256,17 +261,17 @@ function convertVfxToMc({ srcFile, root, opts, reg }) {
   }
   const anchorTargets = buildAnchorTargets(headMap, N);
 
-  // 逐帧合成（back → front）→ 锚点对齐 → 降采样到目标边长
+  // 逐帧合成（back → front）→ 锚点对齐 → 等比降采样到目标分辨率
   const frames = res.frames.map((f, i) => {
     let comp = compositeOver(f.front, f.back, W, H);
     comp = applyAnchor(opts.anchor, i, comp, W, H, anchorTargets);
-    return downsampleBox(comp, W, H, frameSize, frameSize);
+    return downsampleBox(comp, W, H, frameW, frameH);
   });
 
   const texRel = `textures/particle/${ns}/${baseName}`;
   const texDir = path.join(root, "textures", "particle", ns);
   fs.mkdirSync(texDir, { recursive: true });
-  fs.writeFileSync(path.join(texDir, `${baseName}.png`), encodePng(frameSize, frameSize * N, stackVertical(frames, frameSize)));
+  fs.writeFileSync(path.join(texDir, `${baseName}.png`), encodePng(frameW, frameH * N, stackVertical(frames, frameW, frameH)));
 
   // @section mc:split-frames | 可选导出独立单帧 PNG（供 Mesh / 旧版 effect / UI 使用）
   const splitFiles = [];
@@ -275,13 +280,13 @@ function convertVfxToMc({ srcFile, root, opts, reg }) {
     fs.mkdirSync(splitDir, { recursive: true });
     frames.forEach((buf, i) => {
       const fn = `frame_${String(i).padStart(2, "0")}.png`;
-      fs.writeFileSync(path.join(splitDir, fn), encodePng(frameSize, frameSize, buf));
+      fs.writeFileSync(path.join(splitDir, fn), encodePng(frameW, frameH, buf));
       splitFiles.push(`${splitDir}/${fn}`);
     });
   }
 
   const particle = buildFlipbookParticle({
-    ns, name: baseName, frameSize, frameCount: N, fps,
+    ns, name: baseName, frameSize: opts.frameSize, frameW, frameH, frameCount: N, fps,
     size: opts.size, material: opts.material, texturePath: texRel,
     maxFrameMode: opts.maxFrameMode
   });
@@ -300,10 +305,10 @@ function convertVfxToMc({ srcFile, root, opts, reg }) {
   return {
     source: srcFile,
     particleId: `${ns}:${baseName}`,
-    frameSize, frameCount: N, fps,
+    frameSize: opts.frameSize, frameW, frameH, frameCount: N, fps,
     durationSec: +(N / fps).toFixed(4),
     texture: `${texRel}.png`,
-    textureSize: [frameSize, frameSize * N],
+    textureSize: [frameW, frameH * N],
     particleFile: path.relative(root, particleFile).replace(/\\/g, "/"),
     soundFile: `sounds/${ns}/${baseName}.wav`,
     soundKey: sound.key,

@@ -5,7 +5,12 @@
  */
 import { clamp } from "../core/math.js";
 import { bakeSeamlessNoiseRgba, bakeSeamlessCurlFlowmapRgba } from "../core/noise-baker.js";
-import { buildLayerPreviewMeshes, buildSparkShardsPreviewMesh } from "./mesh-builder.js";
+import {
+  buildLayerPreviewMeshes,
+  buildSparkShardsPreviewMesh,
+  buildVoxelSolidFromFrame,
+  isVolumetricMeshMode
+} from "./mesh-builder.js";
 
 const SHADER_MODE_INDEX = {
   mc_energy_mesh: 0,
@@ -456,6 +461,10 @@ uniform sampler2D uReliefTex;
 uniform sampler2D uFlowTex;
 uniform sampler2D uDepthTex;
 uniform vec2 uRes;
+uniform vec2 uTexSize;
+uniform vec3 uSunDir;
+uniform vec3 uSunCol;
+uniform vec3 uAmbient;
 uniform float uNear;
 uniform float uFar;
 uniform float uContactRim;
@@ -528,6 +537,22 @@ float vEncodeBloom(float glow) {
   return 0.5 - 0.45 * clamp(glow, 0.0, 1.0);
 }
 
+vec4 vSampleReliefSafe(vec2 sUv) {
+  vec2 invTex = vec2(1.0) / max(uTexSize, vec2(32.0));
+  vec4 tex = texture2D(uReliefTex, sUv);
+  if (tex.a < 0.15) {
+    vec4 tL = texture2D(uReliefTex, clamp(sUv - vec2(invTex.x, 0.0), vec2(0.001), vec2(0.999)));
+    vec4 tR = texture2D(uReliefTex, clamp(sUv + vec2(invTex.x, 0.0), vec2(0.001), vec2(0.999)));
+    vec4 tU = texture2D(uReliefTex, clamp(sUv - vec2(0.0, invTex.y), vec2(0.001), vec2(0.999)));
+    vec4 tD = texture2D(uReliefTex, clamp(sUv + vec2(0.0, invTex.y), vec2(0.001), vec2(0.999)));
+    if (tL.a > tex.a) tex = tL;
+    if (tR.a > tex.a) tex = tR;
+    if (tU.a > tex.a) tex = tU;
+    if (tD.a > tex.a) tex = tD;
+  }
+  return tex;
+}
+
 void main() {
   if (uPower <= 0.005) discard;
   float kind = vExtra.y;
@@ -543,7 +568,6 @@ void main() {
   float depthDiff = max(0.0, sceneZ - vViewZ);
   float isNearSolid = step(0.001, depthDiff) * step(sceneZ, uFar - 1.0);
   float contactRim = (1.0 - smoothstep(0.0, 0.52, depthDiff)) * isNearSolid * uContactRim;
-  float softDepthFade = smoothstep(0.0, 0.16, depthDiff);
 
   // Spark shards (Kind 1): crisp fiery embers rather than overexposed white squares
   if (kind > 0.5 && kind < 1.5) {
@@ -557,79 +581,141 @@ void main() {
     return;
   }
 
-  // Faithful Curved 3D Voxel-Extruded Pixel-Art Volume (Kind 4)
-  // Pass 1 (uPassInk > 0.5): Solid opaque pixel-art body + 3D slice bevel shading (NO bloom markers, preserves dark outline!)
-  // Pass 2 (uPassInk <= 0.5): Selective hot-core energy shimmer + K-85 bloom markers ONLY on blazing pixels!
-  if (kind > 3.5) {
-    float zf = vExtra.w; // -1.0 (back extrusion) .. +1.0 (front face)
+  // Kind 5: True Watertight 3D Sculpted Voxel Solid (Zero slice gaps, closed perimeter side walls)
+  if (kind > 4.5 && kind < 5.5) {
     vec2 sampleUv = vUv;
     if (abs(uShaderMode - 2.0) < 0.5) {
-      // mc_plasma_volumetric: subtle swirling heat distortion on pixel art
       vec2 dc = vUv - vec2(0.5);
-      float ang = 0.06 * sin(uTime * 3.0 + length(dc) * 14.0);
+      float ang = 0.05 * sin(uTime * 3.0 + length(dc) * 14.0);
       sampleUv = clamp(vUv + vec2(-dc.y, dc.x) * ang, vec2(0.002), vec2(0.998));
     }
-    vec4 tex = texture2D(uReliefTex, sampleUv);
-    if (tex.a < 0.08) discard;
-
-    float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+    vec4 tex = vSampleReliefSafe(sampleUv);
     vec3 n1 = vTwoPhaseNoise(vUv * 2.2, uTime * uNoiseSpeed, uFlowStrength);
     vec3 n2 = vTwoPhaseNoise(vUv * 3.8 + vec2(0.31, 0.17), uTime * uNoiseSpeed * 0.8, uFlowStrength);
+    if (tex.a < 0.02) {
+      tex = vec4(vPaletteRamp(clamp(0.18 + n1.r * 0.45, 0.0, 0.92)), 1.0);
+    }
+
+    float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+    float isSideWall = step(0.5, vExtra.z);
+    float bevelNorm = vExtra.w;
 
     if (uPassInk > 0.5) {
-      // PASS 1: Solid crisp pixel-art 3D body with sculpted voxel side-wall bevel shading
-      float sliceNorm = zf * 0.5 + 0.5; // 0 (back) .. 1 (front)
-      float isFront = smoothstep(0.65, 0.95, zf);
-      // Inner/back extrusion slices darken slightly toward palette shadow to give real 3D block thickness
-      float bevelShade = mix(0.54, 0.90, sliceNorm);
-      vec3 bodyCol = mix(mix(tex.rgb * bevelShade, uCol1 * 0.55, (1.0 - sliceNorm) * 0.35), tex.rgb, isFront);
+      // PASS 1: Solid opaque 3D sculpted mesh with directional bevel & forged side-wall shading
+      float ndl = dot(N, normalize(uSunDir)) * 0.5 + 0.5;
+      float corePreserve = smoothstep(0.52, 0.88, lum);
+      float shadeFactor = mix(mix(0.58, 1.12, ndl), 1.0, corePreserve * 0.72);
+      vec3 shadowTint = uCol1 * 0.62 + uAmbient * 0.35;
+      vec3 bodyCol = mix(shadowTint, tex.rgb * shadeFactor, mix(0.65, 1.0, ndl));
+      if (isSideWall > 0.5) {
+        float vein = smoothstep(0.45, 0.85, n1.g);
+        bodyCol = mix(bodyCol * 0.84, vPaletteRamp(clamp(0.42 + lum * 0.45 + vein * 0.2, 0.0, 0.95)), 0.38 + fresnel * 0.35);
+        bodyCol += vPaletteRamp(0.78) * fresnel * 0.22;
+      } else {
+        bodyCol = mix(bodyCol, bodyCol * (0.86 + 0.22 * bevelNorm), 0.35);
+      }
 
       if (abs(uShaderMode - 1.0) < 0.5) {
-        // mc_ink_gold: deepen dark/mid pixels into rich sumi ink
         float inkWeight = smoothstep(0.62, 0.22, lum);
         bodyCol = mix(bodyCol, mix(vec3(0.03, 0.025, 0.035), uCol1 * 0.28, 0.35), inkWeight * 0.72);
       } else if (abs(uShaderMode - 3.0) < 0.5) {
-        // mc_hex_shield: overlay subtle luminous hex grid on pixel shield
         vec3 hx = vHexGrid(vUv * vec2(14.0, 14.0));
         float hexLine = smoothstep(0.09, 0.02, hx.x);
         bodyCol = mix(bodyCol, vPaletteRamp(0.75), hexLine * 0.32);
       } else if (abs(uShaderMode - 0.0) < 0.5) {
-        // mc_energy_mesh: subtle 3D Fresnel rim sheen ONLY on bright regions, never washing dark outline
-        bodyCol += vPaletteRamp(0.72) * fresnel * smoothstep(0.38, 0.85, lum) * 0.16;
+        bodyCol += vPaletteRamp(0.74) * fresnel * smoothstep(0.32, 0.85, lum) * 0.18;
       }
 
-      // Luminous scene-intersection contact seam where 3D VFX meets MC blocks/dummy
-      bodyCol += vPaletteRamp(0.86) * contactRim * 0.32;
-      float outA = tex.a * mix(softDepthFade, 1.0, step(0.82, tex.a));
-      if (outA < 0.05) discard;
-      gl_FragColor = vec4(clamp(bodyCol, 0.0, 1.0), outA);
+      bodyCol += vPaletteRamp(0.86) * contactRim * 0.34;
+      gl_FragColor = vec4(clamp(bodyCol, 0.0, 1.0), 1.0);
       return;
     }
 
-    // PASS 2: Selective hot-core energy shimmer, burning dissolve rim, & contact-rim bloom markers
-    if (zf < 0.35 && abs(zf) > 0.25) discard;
+    // PASS 2: Selective hot-core shimmer + edge bevel glow + K-85 bloom marker (single solid pass, zero slice overdraw)
     float hotCore = smoothstep(0.46, 0.90, lum) * tex.a;
-    float erodeEdge = smoothstep(0.18, 0.36, tex.a) * (1.0 - smoothstep(0.36, 0.78, tex.a)) * smoothstep(0.42, 0.82, n2.b) * uDissolveSharp;
+    float sideGlow = isSideWall * (0.28 + 0.42 * fresnel + 0.30 * n1.g) * (0.35 + 0.65 * lum);
+    float erodeEdge = (1.0 - bevelNorm) * smoothstep(0.42, 0.82, n2.b) * uDissolveSharp * 0.45;
 
     if (abs(uShaderMode - 1.0) < 0.5) {
-      // mc_ink_gold: flowing gold contour veins & gold foil sparkles along bright regions
-      float goldVein = exp(-abs(n1.g - 0.56) * 16.0) * smoothstep(0.22, 0.72, lum) * tex.a;
-      float goldFoil = step(0.84, n2.b) * tex.a;
-      float gm = clamp((hotCore * 0.75 + goldVein * 0.65 + goldFoil * 0.55 + contactRim * 0.6) * uPower, 0.0, 0.92);
+      float goldVein = exp(-abs(n1.g - 0.56) * 16.0) * smoothstep(0.22, 0.72, lum);
+      float goldFoil = step(0.84, n2.b);
+      float gm = clamp((hotCore * 0.75 + goldVein * 0.65 + goldFoil * 0.55 + sideGlow * 0.5 + contactRim * 0.6) * uPower, 0.0, 0.92);
       if (gm < 0.04) discard;
       vec3 gCol = mix(vec3(0.95, 0.62, 0.14), vec3(1.0, 0.94, 0.72), clamp(gm, 0.0, 1.0)) * gm * 0.36;
       gl_FragColor = vec4(gCol, vEncodeBloom(clamp(gm * uGlowWeight, 0.0, 0.92)));
       return;
     }
 
-    float combinedHot = clamp(hotCore + erodeEdge * 0.55 + contactRim * 0.72, 0.0, 1.0);
+    float combinedHot = clamp(hotCore + sideGlow * 0.55 + erodeEdge + contactRim * 0.72, 0.0, 1.0);
     if (combinedHot < 0.04) discard;
     float shimmer = 0.78 + 0.38 * n1.g + 0.22 * fresnel;
-    vec3 glowRgb = (tex.rgb * hotCore * shimmer * 0.24) + vPaletteRamp(0.88) * (erodeEdge * 0.22 + contactRim * 0.34);
+    vec3 glowRgb = (tex.rgb * hotCore * shimmer * 0.24) + vPaletteRamp(0.84) * (sideGlow * 0.18 + erodeEdge * 0.22 + contactRim * 0.34);
     float mxG = max(glowRgb.r, max(glowRgb.g, glowRgb.b));
     if (mxG > 0.44) glowRgb *= 0.44 / mxG;
     float bloomAmt = clamp(combinedHot * (0.76 + 0.24 * n2.b) * uGlowWeight, 0.0, 0.92);
     gl_FragColor = vec4(glowRgb, vEncodeBloom(bloomAmt));
+    return;
+  }
+
+  // Kind 6: True 360-degree Closed Volumetric 3D Surface mapped with animated pixel frame
+  if (kind > 5.5) {
+    vec2 sampleUv = vUv;
+    if (abs(uShaderMode - 2.0) < 0.5) {
+      vec2 dc = vUv - vec2(0.5);
+      float ang = 0.07 * sin(uTime * 3.0 + length(dc) * 14.0);
+      sampleUv = clamp(vUv + vec2(-dc.y, dc.x) * ang, vec2(0.002), vec2(0.998));
+    }
+    vec4 tex = texture2D(uReliefTex, sampleUv);
+    vec3 n1 = vTwoPhaseNoise(vUv * 2.2, uTime * uNoiseSpeed, uFlowStrength);
+    vec3 n2 = vTwoPhaseNoise(vUv * 3.8 + vec2(0.31, 0.17), uTime * uNoiseSpeed * 0.8, uFlowStrength);
+    float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+    float ndl = dot(N, normalize(uSunDir)) * 0.5 + 0.5;
+    float pxCov = tex.a;
+
+    float procCov = 0.0;
+    vec3 procCol = vec3(0.0);
+    if (abs(uShaderMode - 3.0) < 0.5) {
+      vec3 hx = vHexGrid(vUv * vec2(12.0, 6.0));
+      float hexLine = smoothstep(0.09, 0.02, hx.x);
+      float scan = exp(-abs(fract(vUv.y - uTime * 0.35) - 0.5) * 14.0);
+      float fpFade = smoothstep(0.14, 0.72, 1.0 - ndv);
+      procCov = clamp((hexLine * 0.68 + fresnel * 0.65 + scan * 0.35) * fpFade, 0.0, 0.92);
+      procCol = vPaletteRamp(clamp(0.28 + hexLine * 0.4 + scan * 0.25, 0.0, 0.92));
+    } else if (abs(uShaderMode - 4.0) < 0.5) {
+      vec2 p = (vUv - vec2(0.5)) * 2.0;
+      float r = length(p);
+      float a = atan(p.y, p.x);
+      float r1 = exp(-abs(r - 0.88) * 24.0);
+      float r2 = exp(-abs(r - 0.62) * 20.0);
+      float runes = step(0.45, sin(a * 12.0 + uTime * 1.4)) * smoothstep(0.09, 0.02, abs(r - 0.75));
+      procCov = clamp((r1 + r2 * 0.8 + runes * 0.7) * smoothstep(1.02, 0.92, r), 0.0, 0.92);
+      procCol = vPaletteRamp(clamp(0.32 + procCov * 0.5, 0.0, 0.94));
+    } else {
+      float swirl = n1.r * 0.55 + n2.g * 0.45;
+      procCov = clamp(fresnel * 0.72 + smoothstep(0.48, 0.88, swirl) * 0.42, 0.0, 0.9);
+      procCol = vPaletteRamp(clamp(0.2 + swirl * 0.48 + fresnel * 0.32, 0.0, 0.94));
+    }
+
+    float surfCov = max(pxCov, procCov);
+    if (surfCov < 0.06) discard;
+    vec3 baseCol = mix(procCol, tex.rgb * mix(0.68, 1.08, ndl), clamp(pxCov * 1.15, 0.0, 1.0));
+
+    if (uPassInk > 0.5) {
+      if (abs(uShaderMode - 1.0) < 0.5) {
+        float inkWeight = smoothstep(0.62, 0.22, lum);
+        baseCol = mix(baseCol, mix(vec3(0.03, 0.025, 0.035), uCol1 * 0.28, 0.35), inkWeight * 0.72);
+      }
+      baseCol += vPaletteRamp(0.84) * (fresnel * 0.24 + contactRim * 0.32);
+      gl_FragColor = vec4(clamp(baseCol, 0.0, 1.0), clamp(surfCov, 0.0, 0.94));
+      return;
+    }
+
+    float hot = clamp(smoothstep(0.45, 0.9, lum) * pxCov + fresnel * 0.55 * surfCov + procCov * 0.35 + contactRim * 0.7, 0.0, 1.0);
+    if (hot < 0.04) discard;
+    vec3 glowRgb = (baseCol * hot * (0.28 + 0.32 * n1.g)) + vPaletteRamp(0.88) * (fresnel * 0.20 + contactRim * 0.30);
+    float mxG = max(glowRgb.r, max(glowRgb.g, glowRgb.b));
+    if (mxG > 0.46) glowRgb *= 0.46 / mxG;
+    gl_FragColor = vec4(glowRgb, vEncodeBloom(clamp(hot * (0.76 + 0.24 * n2.b) * uGlowWeight, 0.0, 0.92)));
     return;
   }
 
@@ -849,7 +935,7 @@ void main() {
   // Stage B: Spatial frontier darkening
   if (uDarkenCfg.x > 0.5 && !isFP) {
     float darkAmt = uDarkenCfg.y * intensity;
-    float pocket = isSky ? 0.0 : smoothstep(uDarkenCfg.z + 2.0, uDarkenCfg.z * 0.4, dist3D);
+    float pocket = isSky ? 0.0 : smoothstep(uDarkenCfg.z + max(uWarpCfg2.y, 0.05) * 4.0, uDarkenCfg.z * 0.4, dist3D);
     float dMask = (isSky ? uDarkenCfg.w : (1.0 - pocket));
     float selfLit = max(entityBloom, smoothstep(0.84, 1.0, max(color.r, max(color.g, color.b))));
     dMask *= (1.0 - selfLit * 0.85);
@@ -1036,6 +1122,11 @@ export class Stage3D {
     this._near = 0.08;
     this._far = 48.0;
     this._lastReliefFrame = -1;
+    this._lastRenderArgs = null;
+    this._lastMergedFrame = null;
+    this._solidFrameCache = new Map();
+    this._orbitRafId = 0;
+    this._boundListeners = [];
 
     this.gl =
       canvas.getContext("webgl", { alpha: false, antialias: true, preserveDrawingBuffer: true }) ||
@@ -1224,67 +1315,117 @@ export class Stage3D {
     };
   }
 
+  _scheduleOrbitRender() {
+    if (this._orbitRafId || !this._lastRenderArgs || !this.ok || typeof requestAnimationFrame !== "function") return;
+    this._orbitRafId = requestAnimationFrame(() => {
+      this._orbitRafId = 0;
+      const a = this._lastRenderArgs;
+      if (a && this.ok) {
+        this.render(a.frameIndex, a.nowSec, a.renderRes);
+      }
+    });
+  }
+
+  resetOrbit() {
+    this.orbit = { yaw: 0.52, pitch: 0.34, dist: 6.8 };
+    this._scheduleOrbitRender();
+  }
+
   _bindPointer() {
-    this.canvas.addEventListener("pointerdown", e => {
+    const onDown = e => {
       this._dragging = true;
       this._lastPtr = { x: e.clientX, y: e.clientY };
       this.canvas.setPointerCapture?.(e.pointerId);
-    });
-    this.canvas.addEventListener("pointermove", e => {
+    };
+    const onMove = e => {
       if (!this._dragging) return;
       const dx = e.clientX - this._lastPtr.x;
       const dy = e.clientY - this._lastPtr.y;
       this._lastPtr = { x: e.clientX, y: e.clientY };
       this.orbit.yaw -= dx * 0.012;
       this.orbit.pitch = clamp(this.orbit.pitch + dy * 0.01, -0.25, 1.35);
-    });
+      this._scheduleOrbitRender();
+    };
     const endDrag = () => { this._dragging = false; };
-    this.canvas.addEventListener("pointerup", endDrag);
-    this.canvas.addEventListener("pointercancel", endDrag);
-    this.canvas.addEventListener("wheel", e => {
+    const onWheel = e => {
       e.preventDefault();
       this.orbit.dist = clamp(this.orbit.dist + e.deltaY * 0.006, 2.2, 16.0);
-    }, { passive: false });
+      this._scheduleOrbitRender();
+    };
+    const entries = [
+      ["pointerdown", onDown, undefined],
+      ["pointermove", onMove, undefined],
+      ["pointerup", endDrag, undefined],
+      ["pointercancel", endDrag, undefined],
+      ["wheel", onWheel, { passive: false }]
+    ];
+    for (const [ev, fn, opts] of entries) {
+      this.canvas.addEventListener(ev, fn, opts);
+      this._boundListeners.push([ev, fn, opts]);
+    }
   }
 
   setOptions(partial) {
     Object.assign(this.options, partial || {});
   }
 
+  _disposeGpu(g) {
+    if (!this.gl || !g) return;
+    if (g.pos) this.gl.deleteBuffer(g.pos);
+    if (g.norm) this.gl.deleteBuffer(g.norm);
+    if (g.col) this.gl.deleteBuffer(g.col);
+    if (g.uv) this.gl.deleteBuffer(g.uv);
+    if (g.extra) this.gl.deleteBuffer(g.extra);
+    if (g.idx) this.gl.deleteBuffer(g.idx);
+  }
+
   _disposeLayerMeshes() {
     if (!this.gl) return;
     for (const item of this.layerMeshes) {
-      const g = item.gpu;
-      this.gl.deleteBuffer(g.pos);
-      this.gl.deleteBuffer(g.norm);
-      this.gl.deleteBuffer(g.uv);
-      if (g.extra) this.gl.deleteBuffer(g.extra);
-      this.gl.deleteBuffer(g.idx);
+      this._disposeGpu(item.gpu);
     }
     this.layerMeshes = [];
+  }
+
+  _disposeSolidFrameCache() {
+    if (this._solidFrameCache) {
+      for (const gpu of this._solidFrameCache.values()) {
+        this._disposeGpu(gpu);
+      }
+      this._solidFrameCache.clear();
+    }
   }
 
   setScene(compiledScene) {
     this.scene = compiledScene;
     this._lastReliefFrame = -1;
     this._lastReliefRenderRef = null;
+    this._lastMergedFrame = null;
     if (!this.gl || !this.ok) return;
+    this._disposeSolidFrameCache();
     this._disposeLayerMeshes();
     if (!compiledScene?.layers) return;
     compiledScene.layers.forEach((layer, idx) => {
-      // Layer 0 carries the composite faithful curved 3D pixel-art volume;
-      // Secondary layers (e.g. ground magic sigil under a shield) render as procedural 3D accents.
+      // Layer 0 carries the composite faithful 3D sculpted solid or 360° volumetric surface;
+      // Secondary layers render as procedural 3D accents.
       const mesh = buildLayerPreviewMeshes(layer, compiledScene, { proceduralOnly: idx > 0 });
       if (mesh && mesh.indexCount > 0) {
-        this.layerMeshes.push({ layer, gpu: this._uploadStaticGeo(mesh), pixelVolume: Boolean(mesh.pixelVolume) });
+        this.layerMeshes.push({
+          layer,
+          gpu: this._uploadStaticGeo(mesh),
+          pixelVolume: Boolean(mesh.voxelSolid || mesh.volumetric3d || idx === 0)
+        });
       }
     });
   }
 
   _uploadReliefFrameIfNeeded(frameIdx, renderRes) {
-    if (!renderRes?.frames?.length) return false;
+    if (!renderRes?.frames?.length) {
+      this._lastMergedFrame = null;
+      return false;
+    }
     const f = clamp(frameIdx, 0, renderRes.frames.length - 1);
-    if (f === this._lastReliefFrame && renderRes === this._lastReliefRenderRef) return true;
+    if (f === this._lastReliefFrame && renderRes === this._lastReliefRenderRef && this._lastMergedFrame) return true;
     this._lastReliefFrame = f;
     this._lastReliefRenderRef = renderRes;
     const W = renderRes.width, H = renderRes.height;
@@ -1302,10 +1443,21 @@ export class Stage3D {
         merged[i + 2] = Math.round((front[i + 2] * fa + back[i + 2] * ba * (1 - fa)) / a);
       }
     }
+    this._lastMergedFrame = { rgba: merged, width: W, height: H, frame: f, renderRef: renderRes };
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.reliefTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, merged);
     return true;
+  }
+
+  _getOrBuildSolidFrameGpu(layerIdx, layer, scene, merged) {
+    if (!merged?.rgba || !this.gl) return null;
+    const key = `${layerIdx}:${merged.frame}`;
+    if (this._solidFrameCache.has(key)) return this._solidFrameCache.get(key);
+    const mesh = buildVoxelSolidFromFrame(merged.rgba, merged.width, merged.height, layer, scene);
+    const gpu = mesh && mesh.indexCount > 0 ? this._uploadStaticGeo(mesh) : null;
+    this._solidFrameCache.set(key, gpu);
+    return gpu;
   }
 
   _getCameraMatrices(aspect) {
@@ -1397,11 +1549,13 @@ export class Stage3D {
     if (l3 >= 0) gl.disableVertexAttribArray(l3);
   }
 
-  _drawVfxMesh(gpu, layer, cam, ageNorm, power, nowSec, passInk) {
+  _drawVfxMesh(gpu, layer, cam, env, ageNorm, power, nowSec, passInk) {
     const gl = this.gl;
     const p = this.progs.vfx;
     const sp = layer.mcShader.params;
     const pal = layer.palette.rgb;
+    const texW = this._lastMergedFrame?.width || 128;
+    const texH = this._lastMergedFrame?.height || 128;
 
     gl.useProgram(p);
     gl.uniformMatrix4fv(gl.getUniformLocation(p, "uView"), false, cam.view);
@@ -1409,6 +1563,10 @@ export class Stage3D {
     gl.uniform3fv(gl.getUniformLocation(p, "uCamPos"), cam.eye);
     gl.uniform3fv(gl.getUniformLocation(p, "uCamRight"), cam.camRight);
     gl.uniform3fv(gl.getUniformLocation(p, "uCamUp"), cam.camUp);
+    gl.uniform3fv(gl.getUniformLocation(p, "uSunDir"), env.sunDir);
+    gl.uniform3fv(gl.getUniformLocation(p, "uSunCol"), env.sunCol);
+    gl.uniform3fv(gl.getUniformLocation(p, "uAmbient"), env.ambient);
+    gl.uniform2f(gl.getUniformLocation(p, "uTexSize"), texW, texH);
     gl.uniform1f(gl.getUniformLocation(p, "uAge"), ageNorm);
     gl.uniform1f(gl.getUniformLocation(p, "uPower"), power);
     gl.uniform1f(gl.getUniformLocation(p, "uTime"), nowSec);
@@ -1468,6 +1626,7 @@ export class Stage3D {
 
   render(frameIndex, nowSec, renderRes = null) {
     if (!this.gl || !this.ok) return;
+    this._lastRenderArgs = { frameIndex, nowSec, renderRes };
     const gl = this.gl;
     const W = this.canvas.width || 384;
     const H = this.canvas.height || 384;
@@ -1545,7 +1704,7 @@ export class Stage3D {
     gl.enable(gl.BLEND);
 
     let maxPower = 0.0;
-    for (const item of this.layerMeshes) {
+    this.layerMeshes.forEach((item, idx) => {
       const l = item.layer;
       const span = Math.max(1, l.frameEnd - l.frameStart);
       const localAge = clamp((curF - l.frameStart) / span, 0, 1);
@@ -1554,35 +1713,69 @@ export class Stage3D {
         ? clamp(Math.min(1, localAge / 0.14) * Math.min(1, (1 - localAge) / 0.25), 0, 1)
         : 0.0;
 
-      if (item.pixelVolume && hasPixelArt) {
-        // Faithful Dual-Pass 3D Pixel-Art Volume (baked frames carry exact animation timing!)
+      if (idx === 0 && item.pixelVolume && hasPixelArt) {
         maxPower = Math.max(maxPower, Math.max(envPower, 0.55));
-        // Pass 1: Solid opaque pixel-art body + 3D slice bevel shading (preserves dark borders, alpha untouched)
+        if (!isVolumetricMeshMode(l.meshMode)) {
+          const solidGpu = this._getOrBuildSolidFrameGpu(idx, l, scene, this._lastMergedFrame);
+          if (solidGpu) {
+            // Pass 1: True Watertight 3D Sculpted Solid Body (opaque depth-written backface-culled solid)
+            gl.enable(gl.CULL_FACE);
+            gl.cullFace(gl.BACK);
+            gl.depthMask(true);
+            gl.disable(gl.BLEND);
+            this._drawVfxMesh(solidGpu, l, cam, env, localAge, 1.0, nowSec, true);
+
+            // Pass 2: Selective Hot-Core Shimmer + Edge Bevel Glow + K-85 Bloom Marker
+            gl.enable(gl.BLEND);
+            gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ZERO);
+            gl.depthMask(false);
+            gl.depthFunc(gl.LEQUAL);
+            gl.enable(gl.POLYGON_OFFSET_FILL);
+            gl.polygonOffset(-1.0, -1.0);
+            this._drawVfxMesh(solidGpu, l, cam, env, localAge, 1.0, nowSec, false);
+
+            gl.depthFunc(gl.LESS);
+            gl.disable(gl.POLYGON_OFFSET_FILL);
+            gl.disable(gl.CULL_FACE);
+
+            // Subtle 3D ember sparks orbiting around the solid sculpture (depth-tested against solid & world!)
+            gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ZERO);
+            this._drawVfxMesh(this.sparksGpu, l, cam, env, localAge, Math.max(envPower, 0.35) * 0.42, nowSec, false);
+          }
+          return;
+        }
+
+        // True 360° Closed Volumetric 3D Surface (sphere / dome / cylinder / beam3d / projectile3d / ground_ring / orbit3d)
+        gl.disable(gl.CULL_FACE);
+        gl.enable(gl.BLEND);
+        gl.depthMask(false);
         gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
-        this._drawVfxMesh(item.gpu, l, cam, localAge, 1.0, nowSec, true);
-        // Pass 2: Selective hot-core energy shimmer + K-85 bloom markers ONLY on bright core pixels
+        this._drawVfxMesh(item.gpu, l, cam, env, localAge, 1.0, nowSec, true);
         gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ZERO);
-        this._drawVfxMesh(item.gpu, l, cam, localAge, 1.0, nowSec, false);
-        continue;
+        this._drawVfxMesh(item.gpu, l, cam, env, localAge, 1.0, nowSec, false);
+        return;
       }
 
-      if (envPower <= 0.005) continue;
+      if (envPower <= 0.005) return;
       maxPower = Math.max(maxPower, envPower);
+      gl.disable(gl.CULL_FACE);
+      gl.enable(gl.BLEND);
+      gl.depthMask(false);
 
       if (l.mcShader.shaderKind === "mc_ink_gold") {
         gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
-        this._drawVfxMesh(item.gpu, l, cam, localAge, envPower, nowSec, true);
+        this._drawVfxMesh(item.gpu, l, cam, env, localAge, envPower, nowSec, true);
         gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ZERO);
-        this._drawVfxMesh(item.gpu, l, cam, localAge, envPower, nowSec, false);
+        this._drawVfxMesh(item.gpu, l, cam, env, localAge, envPower, nowSec, false);
       } else {
         gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ZERO);
-        this._drawVfxMesh(item.gpu, l, cam, localAge, envPower, nowSec, false);
+        this._drawVfxMesh(item.gpu, l, cam, env, localAge, envPower, nowSec, false);
       }
       if (!hasPixelArt) {
         gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ZERO);
-        this._drawVfxMesh(this.sparksGpu, l, cam, localAge, envPower * 0.75, nowSec, false);
+        this._drawVfxMesh(this.sparksGpu, l, cam, env, localAge, envPower * 0.75, nowSec, false);
       }
-    }
+    });
 
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
@@ -1634,7 +1827,7 @@ export class Stage3D {
     gl.uniform4f(gl.getUniformLocation(pm, "uDarkenCfg"), ed.enabled ? 1 : 0, ed.darken ?? 0.48, ed.pocketRadius ?? 3.0, ed.affectSky ?? 0.75);
     const warpNum = sw.warpMode === "shock" ? 1 : sw.warpMode === "vortex" ? 2 : 0;
     gl.uniform4f(gl.getUniformLocation(pm, "uWarpCfg"), sw.enabled ? 1 : 0, warpNum, sw.strength ?? 0.45, sw.radiusBlocks ?? 7.0);
-    gl.uniform4f(gl.getUniformLocation(pm, "uWarpCfg2"), sw.chromatic ?? 0.3, 0, 0, 0);
+    gl.uniform4f(gl.getUniformLocation(pm, "uWarpCfg2"), sw.chromatic ?? 0.3, ed.edgeSoftness ?? 0.45, 0, 0);
     gl.uniform4f(gl.getUniformLocation(pm, "uImpactCfg"), imp.enabled ? 1 : 0, imp.strength ?? 0.85, imp.threshold ?? 0.52, imp.radialLines ?? 0.7);
     this._drawQuad(pm);
 
@@ -1650,8 +1843,8 @@ export class Stage3D {
     gl.bindTexture(gl.TEXTURE_2D, this.fbos.ppMain.tex);
     gl.uniform1i(gl.getUniformLocation(pe, "uTex"), 0);
     gl.uniform2f(gl.getUniformLocation(pe, "uTexel"), 1 / W, 1 / H);
-    gl.uniform1f(gl.getUniformLocation(pe, "uThreshold"), bl.threshold ?? 0.28);
-    gl.uniform1f(gl.getUniformLocation(pe, "uTintMix"), bl.tintMix ?? 0.72);
+    gl.uniform1f(gl.getUniformLocation(pe, "uThreshold"), bl.threshold ?? 0.36);
+    gl.uniform1f(gl.getUniformLocation(pe, "uTintMix"), bl.tintMix ?? 0.82);
     gl.uniform3fv(gl.getUniformLocation(pe, "uBloomTint"), pal.bloomTint || [1, 0.65, 0.3]);
     this._drawQuad(pe);
 
@@ -1700,8 +1893,8 @@ export class Stage3D {
     gl.uniform1i(gl.getUniformLocation(pc, "uDepthTex"), 3);
 
     const dbgMap = { final: 0, mesh_only: 1, bloom_extract: 2, depth: 3 };
-    gl.uniform1f(gl.getUniformLocation(pc, "uBloomGain"), bl.enabled ? (bl.gain ?? 2.3) : 0.0);
-    gl.uniform1f(gl.getUniformLocation(pc, "uShoulder"), bl.softShoulder ?? 0.85);
+    gl.uniform1f(gl.getUniformLocation(pc, "uBloomGain"), bl.enabled ? (bl.gain ?? 1.5) : 0.0);
+    gl.uniform1f(gl.getUniformLocation(pc, "uShoulder"), bl.softShoulder ?? 0.72);
     gl.uniform1f(gl.getUniformLocation(pc, "uDebugPass"), dbgMap[this.options.debugPass] ?? 0);
     gl.uniform1f(gl.getUniformLocation(pc, "uPostEnabled"), this.options.postfxEnabled ? 1.0 : 0.0);
     gl.uniform1f(gl.getUniformLocation(pc, "uNear"), this._near);
@@ -1710,10 +1903,56 @@ export class Stage3D {
   }
 
   destroy() {
-    if (!this.gl) return;
-    this._disposeLayerMeshes();
-    if (this.fbos) {
-      for (const k of Object.keys(this.fbos)) this._deleteFbo(this.fbos[k]);
+    if (this._orbitRafId && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this._orbitRafId);
+      this._orbitRafId = 0;
     }
+    if (this.canvas && this._boundListeners?.length) {
+      for (const [ev, fn, opts] of this._boundListeners) {
+        this.canvas.removeEventListener(ev, fn, opts);
+      }
+      this._boundListeners = [];
+    }
+    const gl = this.gl;
+    if (gl) {
+      this._disposeSolidFrameCache();
+      this._disposeLayerMeshes();
+      if (this.fbos) {
+        for (const k of Object.keys(this.fbos)) this._deleteFbo(this.fbos[k]);
+        this.fbos = null;
+      }
+      if (this.quadBuf) {
+        gl.deleteBuffer(this.quadBuf);
+        this.quadBuf = null;
+      }
+      for (const gpu of [this.arenaGpu, this.dummyGpu, this.fpArmGpu, this.sparksGpu]) {
+        if (!gpu) continue;
+        if (gpu.pos) gl.deleteBuffer(gpu.pos);
+        if (gpu.norm) gl.deleteBuffer(gpu.norm);
+        if (gpu.col) gl.deleteBuffer(gpu.col);
+        if (gpu.uv) gl.deleteBuffer(gpu.uv);
+        if (gpu.extra) gl.deleteBuffer(gpu.extra);
+        if (gpu.idx) gl.deleteBuffer(gpu.idx);
+      }
+      this.arenaGpu = null;
+      this.dummyGpu = null;
+      this.fpArmGpu = null;
+      this.sparksGpu = null;
+      for (const texKey of ["noiseTex", "flowTex", "reliefTex"]) {
+        if (this[texKey]) {
+          gl.deleteTexture(this[texKey]);
+          this[texKey] = null;
+        }
+      }
+      if (this.progs) {
+        for (const prog of Object.values(this.progs)) {
+          if (prog) gl.deleteProgram(prog);
+        }
+        this.progs = {};
+      }
+    }
+    this.ok = false;
+    this.gl = null;
+    this._lastRenderArgs = null;
   }
 }

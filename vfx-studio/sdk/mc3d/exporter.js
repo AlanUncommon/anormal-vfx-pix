@@ -13,7 +13,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { createRegistry } from "../assets/registry.js";
+import { ASSET_TYPES, createRegistry } from "../assets/registry.js";
+import { compileVfxFile } from "../core/vfx-file.js";
 import { renderClip } from "../core/pipeline.js";
 import { bakeClipAudio } from "../audio/clip-audio.js";
 import { bakeSeamlessNoiseRgba, bakeSeamlessCurlFlowmapRgba } from "../core/noise-baker.js";
@@ -69,84 +70,20 @@ function loadJsonIncremental(filePath, defaultObj) {
   return structuredClone(defaultObj);
 }
 
-function compileClipForAudioAndRelief(fileObj, registry) {
-  const graph = fileObj.graph || { nodes: [], wires: [] };
-  const byId = new Map(graph.nodes.map(n => [n.id, n]));
-  const layers = [];
-  const fps = fileObj.playback?.fps || 24;
-  let frameCount = fileObj.playback?.frames || 20;
-  const LAYER_TYPES = new Set(["custom_shape", "ribbon", "curve", "body", "projectile", "beam", "emitter"]);
-
-  const resolveElPal = eid => {
-    const pw = graph.wires.find(x => x.to === eid && x.port === "palette");
-    const pn = pw ? byId.get(pw.from) : null;
-    return (pn && !pn.bypass && pn.type === "palette") ? (pn.data?.assetId || null) : null;
-  };
-
-  for (const n of graph.nodes) {
-    if (n.bypass || !LAYER_TYPES.has(n.type)) continue;
-    const incoming = graph.wires.filter(w => w.to === n.id);
-    let textureId = (n.type === "ribbon" || n.type === "curve") ? "crescent_blade" : null;
-    let paletteId = null;
-    let elementId = null;
-    let elementPaletteId = null;
-    const traits = [];
-    for (const w of incoming) {
-      const src = byId.get(w.from);
-      if (!src || src.bypass) continue;
-      if (w.port === "texture" && src.type === "texture") textureId = src.data?.assetId || textureId;
-      else if (w.port === "palette" && src.type === "palette") paletteId = src.data?.assetId || null;
-      else if (w.port === "element" && src.type === "element") {
-        elementId = src.data?.assetId || null;
-        elementPaletteId = resolveElPal(src.id);
-      } else if (w.port === "trait" && src.type === "trait") {
-        const ew = graph.wires.find(x => x.to === src.id && x.port === "element");
-        const en = ew ? byId.get(ew.from) : null;
-        const validEl = en && !en.bypass && en.type === "element";
-        traits.push({
-          instanceId: src.id,
-          traitId: src.data?.assetId,
-          elementId: validEl ? en.data?.assetId : null,
-          paletteId: validEl ? resolveElPal(en.id) : null,
-          params: { ...(src.data?.params || {}) }
-        });
+function buildClipRegistry(baseReg, fileObj) {
+  const filePalettes = Array.isArray(fileObj?.customPalettes) ? fileObj.customPalettes : [];
+  if (!filePalettes.length) return baseReg;
+  const regCustomPalettes = baseReg.list("palette").filter(p => p.custom);
+  const nextReg = createRegistry([...regCustomPalettes, ...filePalettes]);
+  for (const kind of ASSET_TYPES) {
+    if (kind === "palette") continue;
+    for (const asset of baseReg.list(kind)) {
+      if (asset.aiGenerated || !nextReg.get(kind, asset.id)) {
+        nextReg.register(kind, asset);
       }
     }
-
-    const d = n.data || {};
-    if (n.type === "custom_shape") {
-      const curves = d.curves || [];
-      for (const c of curves) frameCount = Math.max(frameCount, (c.frameEnd ?? 12) + 3);
-      layers.push({ id: n.id, kind: "custom_shape", name: d.name || "自定义形态", hidden: false, seed: d.seed || 501, paletteId, elementId, elementPaletteId, curves, traits });
-    } else if (n.type === "ribbon" || n.type === "curve") {
-      frameCount = Math.max(frameCount, (d.frameEnd ?? 15) + 3);
-      layers.push({ id: n.id, kind: "ribbon", name: d.name || "条带容器", hidden: false, seed: d.seed || 101, textureId, paletteId, elementId, elementPaletteId, frameStart: d.frameStart ?? 5, frameEnd: d.frameEnd ?? 15, peakFrame: d.peakFrame ?? 10, zSplit: d.zSplit || { enabled: false, at: 0.42, backFirst: true }, geometry: d.geometry, traits });
-    } else if (n.type === "projectile") {
-      frameCount = Math.max(frameCount, (d.frameEnd ?? 15) + 4);
-      layers.push({ id: n.id, kind: "projectile", name: d.name || "弹道飞行", hidden: false, seed: d.seed || 203, textureId, paletteId, elementId, elementPaletteId, projectile: d, motion: d.motion || null, frameStart: d.frameStart ?? 1, frameEnd: d.frameEnd ?? 15, traits });
-    } else if (n.type === "beam") {
-      const tot = (d.chargeFrames ?? 4) + (d.holdFrames ?? 8) + (d.fadeFrames ?? 5);
-      frameCount = Math.max(frameCount, (d.frameStart ?? 1) + tot + 2);
-      layers.push({ id: n.id, kind: "beam", name: d.name || "光束", hidden: false, seed: d.seed || 307, textureId, paletteId, elementId, elementPaletteId, beam: d, frameStart: d.frameStart ?? 1, traits });
-    } else if (n.type === "emitter") {
-      layers.push({ id: n.id, kind: "emitter", name: d.name || "发射器", hidden: false, seed: d.seed || 409, textureId, paletteId, elementId, elementPaletteId, emitter: d, traits });
-    } else if (n.type === "body") {
-      const bdef = registry.get("body", d.assetId || "hit_burst");
-      const bf = Math.max(12, Math.round((bdef?.durationSec || 0.8) * fps));
-      frameCount = Math.max(frameCount, (d.frameStart ?? 0) + bf);
-      layers.push({ id: n.id, kind: "body", name: d.name || bdef?.name || "主体", hidden: false, seed: d.seed || 701, bodyId: d.assetId || "hit_burst", paletteId, elementId, elementPaletteId, frameStart: d.frameStart ?? 0, traits });
-    }
   }
-
-  return {
-    id: fileObj.id || "vfx",
-    name: fileObj.name || "vfx",
-    pipeline: "pixel",
-    stage: { width: 128, height: 128 },
-    clip: { fps, frameCount: Math.min(96, Math.max(1, frameCount)) },
-    layers,
-    customPalettes: fileObj.customPalettes || []
-  };
+  return nextReg;
 }
 
 function stitchFramesHorizontal(frames, W, H) {
@@ -293,8 +230,8 @@ export function exportVfxToMc3d(fileObjs, registry, options = {}) {
     }
     usedSlugs.add(slug);
 
-    const clipProj = compileClipForAudioAndRelief(fileObj, reg);
-    const clipReg = createRegistry(clipProj.customPalettes || []);
+    const clipReg = buildClipRegistry(reg, fileObj);
+    const clipProj = compileVfxFile(fileObj, clipReg);
     const renderRes = clipProj.layers.length ? renderClip(clipProj, clipReg) : null;
     const scene = compileMc3dScene(fileObj, clipReg, renderRes);
 
@@ -363,7 +300,7 @@ export function exportVfxToMc3d(fileObjs, registry, options = {}) {
       fragmentShader: `shaders/${ns}_${slug}.fragment`,
       defines: isDualInk ? ["VFX_PASS_BODY", "VFX_PASS_INK"] : ["VFX_PASS_BODY"],
       vertexFields: [{ field: "Position" }, { field: "Normal" }, { field: "UV0" }],
-      states: ["Blending", "DisableCulling", "DisableDepthWrite"],
+      states: ["Blending", "DisableCulling"],
       blendSrc: "SourceAlpha",
       blendDst: "InvSourceAlpha",
       alphaSrc: "Zero",
@@ -502,6 +439,9 @@ export function exportVfxToMc3d(fileObjs, registry, options = {}) {
       hasPostFx,
       soundName,
       durationSec: scene.durationSec,
+      frameCount: scene.frameCount,
+      stageWidth: scene.stage.width,
+      stageHeight: scene.stage.height,
       files: {
         geo: geoPath,
         entity: entityPath,
@@ -600,7 +540,10 @@ export function exportVfxToMc3d(fileObjs, registry, options = {}) {
         meshMode: e.meshMode,
         postName: e.postName,
         soundName: e.soundName,
-        durationSec: e.durationSec
+        durationSec: e.durationSec,
+        frameCount: e.frameCount,
+        stageWidth: e.stageWidth,
+        stageHeight: e.stageHeight
       })),
       validation
     }, null, 2),

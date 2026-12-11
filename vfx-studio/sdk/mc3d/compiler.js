@@ -4,6 +4,7 @@
  * normalized 3D scene specification with resolved shaders, palettes, traits, and 5-pass post-fx.
  */
 import { clamp } from "../core/math.js";
+import { normalizeStageSize } from "../core/vfx-file.js";
 import { LAYER_NODE_TYPES } from "../core/categories.js";
 import { PROJECTILE_DEFAULTS } from "../core/projectile.js";
 import { BEAM_DEFAULTS, beamTotalFrames } from "../core/beam.js";
@@ -172,7 +173,14 @@ function extractPostFxConfig(graph, byId, registry, hasInk) {
 export function compileMc3dScene(fileObj, registry, renderRes = null) {
   const graph = fileObj?.graph || { nodes: [], wires: [] };
   const byId = new Map(graph.nodes.map(n => [n.id, n]));
-  const fps = clamp(fileObj?.playback?.fps || 24, 1, 60);
+  const rawStage = renderRes?.width > 0 && renderRes?.height > 0
+    ? { width: renderRes.width, height: renderRes.height }
+    : fileObj?.stage;
+  const stageDims = normalizeStageSize(rawStage);
+  const aspect = +(stageDims.width / Math.max(1, stageDims.height)).toFixed(4);
+  const aspectX = +(clamp(Math.sqrt(stageDims.width / Math.max(1, stageDims.height)), 0.45, 2.2)).toFixed(4);
+  const aspectY = +(clamp(Math.sqrt(stageDims.height / Math.max(1, stageDims.width)), 0.45, 2.2)).toFixed(4);
+  const fps = clamp(renderRes?.fps || fileObj?.playback?.fps || 24, 1, 60);
   let frameCount = clamp(fileObj?.playback?.frames || 20, 1, 240);
   const anchorType = fileObj?.anchor?.type || "weapon";
   const anchorScale = clamp(fileObj?.anchor?.scale ?? 1, 0.25, 4);
@@ -257,9 +265,61 @@ export function compileMc3dScene(fileObj, registry, renderRes = null) {
       const bdef = registry.get("body", d.assetId || "hit_burst");
       const bFrames = Math.max(12, Math.round((bdef?.durationSec || 0.8) * fps));
       frameStart = d.frameStart ?? 0;
-      frameEnd = frameStart + bFrames;
-      peakFrame = frameStart + Math.round(bFrames * 0.35);
+      frameEnd = d.frameEnd !== undefined ? Number(d.frameEnd) : frameStart + bFrames;
+      peakFrame = d.peakFrame !== undefined
+        ? Number(d.peakFrame)
+        : frameStart + Math.round((frameEnd - frameStart) * 0.35);
       frameCount = Math.max(frameCount, frameEnd);
+    } else if (n.type === "composite") {
+      const children = Array.isArray(d.children) ? d.children.filter(c => c && !c.bypass) : [];
+      const contractTotal = Number(d.contract?.totalFrames);
+      if (Number.isFinite(contractTotal) && contractTotal > 0) {
+        frameCount = Math.max(frameCount, contractTotal);
+      }
+      if (children.length > 0) {
+        let minStart = Infinity;
+        let maxEnd = -Infinity;
+        let peakSum = 0;
+        let peakCount = 0;
+        for (const ch of children) {
+          const cd = ch.data || {};
+          const cs = Number.isFinite(Number(cd.frameStart)) ? Number(cd.frameStart) : 0;
+          let ce = Number.isFinite(Number(cd.frameEnd)) ? Number(cd.frameEnd) : NaN;
+          if (!Number.isFinite(ce)) {
+            if (ch.type === "body") {
+              const bdef = registry.get("body", cd.assetId || "hit_burst");
+              const bf = Math.max(12, Math.round((bdef?.durationSec || 0.8) * fps));
+              ce = cs + bf;
+            } else if (ch.type === "beam") {
+              ce = cs + beamTotalFrames(cd);
+            } else {
+              ce = Math.max(cs + 12, frameCount - 1);
+            }
+          }
+          minStart = Math.min(minStart, cs);
+          maxEnd = Math.max(maxEnd, ce);
+          if (Number.isFinite(Number(cd.peakFrame))) {
+            peakSum += Number(cd.peakFrame);
+            peakCount++;
+          }
+        }
+        frameStart = d.frameStart ?? (Number.isFinite(minStart) ? minStart : 0);
+        frameEnd = d.frameEnd ?? (Number.isFinite(maxEnd) ? maxEnd : Math.max(12, frameCount - 1));
+        const impactBeat = Number(d.contract?.beats?.impactFrame);
+        if (Number.isFinite(impactBeat)) {
+          peakFrame = impactBeat;
+        } else if (peakCount > 0) {
+          peakFrame = Math.round(peakSum / peakCount);
+        } else {
+          peakFrame = Math.round((frameStart + frameEnd) * 0.5);
+        }
+        frameCount = Math.max(frameCount, frameEnd + 1);
+      } else {
+        frameStart = d.frameStart ?? 0;
+        frameEnd = d.frameEnd ?? Math.max(12, frameCount - 1);
+        const impactBeat = Number(d.contract?.beats?.impactFrame);
+        peakFrame = Number.isFinite(impactBeat) ? impactBeat : Math.round((frameStart + frameEnd) * 0.5);
+      }
     } else if (n.type === "custom_shape") {
       const curves = d.curves || [];
       frameStart = curves.length ? Math.min(...curves.map(c => c.frameStart ?? 0)) : 0;
@@ -285,7 +345,7 @@ export function compileMc3dScene(fileObj, registry, renderRes = null) {
         jitter: elemDef.motion?.jitter ?? 0.5,
         breakup: elemDef.motion?.breakup ?? 0.35,
         hollowCore: Boolean(elemDef.motion?.hollowCore),
-        rgb: (elemDef.palette || registry.get("palette", `elem_${elemDef.id}`)?.colors || palette?.colors || []).map(x => {
+        rgb: (elemDef.palette || registry.get("palette", `elem_${elemDef.id}`)?.colors || palette?.colorsHex || []).map(x => {
           const h = x.replace("#", "");
           return [parseInt(h.slice(0, 2), 16) / 255, parseInt(h.slice(2, 4), 16) / 255, parseInt(h.slice(4, 6), 16) / 255];
         })
@@ -303,11 +363,14 @@ export function compileMc3dScene(fileObj, registry, renderRes = null) {
       frameStart,
       frameEnd,
       peakFrame,
+      ...(n.type === "composite" ? { childCount: (d.children || []).filter(c => c && !c.bypass).length } : {}),
       data: d
     });
   }
 
-  frameCount = clamp(frameCount, 1, 96);
+  frameCount = Number.isFinite(Number(renderRes?.frameCount)) && renderRes.frameCount > 0
+    ? clamp(Number(renderRes.frameCount), 1, 96)
+    : clamp(frameCount, 1, 96);
   const durationSec = +(frameCount / fps).toFixed(4);
   const postfx = extractPostFxConfig(graph, byId, registry, hasInk);
 
@@ -327,6 +390,7 @@ export function compileMc3dScene(fileObj, registry, renderRes = null) {
     id: fileObj?.id || "vfx_mc3d",
     name: fileObj?.name || "未命名特效",
     pipeline: fileObj?.pipeline || "pixel",
+    stage: { width: stageDims.width, height: stageDims.height, aspect, aspectX, aspectY },
     anchorType,
     anchorScale,
     fps,
@@ -338,8 +402,8 @@ export function compileMc3dScene(fileObj, registry, renderRes = null) {
     peakFrames: uniquePeakFrames,
     peakTimes,
     boundsBlocks: {
-      width: Math.ceil(Math.max(6, maxRadiusBlocks * 2.2)),
-      height: Math.ceil(Math.max(6, maxRadiusBlocks * 2.0)),
+      width: Math.ceil(Math.max(6, maxRadiusBlocks * Math.max(1, aspectX) * 2.2)),
+      height: Math.ceil(Math.max(6, maxRadiusBlocks * Math.max(1, aspectY) * 2.0)),
       radius: +maxRadiusBlocks.toFixed(2)
     }
   };
