@@ -300,7 +300,7 @@ export function exportVfxToMc3d(fileObjs, registry, options = {}) {
       fragmentShader: `shaders/${ns}_${slug}.fragment`,
       defines: isDualInk ? ["VFX_PASS_BODY", "VFX_PASS_INK"] : ["VFX_PASS_BODY"],
       vertexFields: [{ field: "Position" }, { field: "Normal" }, { field: "UV0" }],
-      states: ["Blending", "DisableCulling", "DisableDepthWrite"],
+      states: ["Blending", "DisableCulling"],
       blendSrc: "SourceAlpha",
       blendDst: "InvSourceAlpha",
       alphaSrc: "Zero",

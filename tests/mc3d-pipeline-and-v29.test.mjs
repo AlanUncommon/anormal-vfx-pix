@@ -8,10 +8,17 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { createRegistry } from "../vfx-studio/sdk/assets/registry.js";
-import { createVfxFile } from "../vfx-studio/sdk/core/vfx-file.js";
+import { createVfxFile, compileVfxFile } from "../vfx-studio/sdk/core/vfx-file.js";
+import { renderClip } from "../vfx-studio/sdk/core/pipeline.js";
 import { compileMc3dScene } from "../vfx-studio/sdk/mc3d/compiler.js";
-import { buildLayerPreviewMeshes } from "../vfx-studio/sdk/mc3d/mesh-builder.js";
-import { generateEntityVertex } from "../vfx-studio/sdk/mc3d/glsl-templates.js";
+import {
+  buildBedrockPolyMeshGeo,
+  buildLayerPreviewMeshes,
+  buildVolumetric3dMesh,
+  buildVoxelSolidFromFrame,
+  isVolumetricMeshMode
+} from "../vfx-studio/sdk/mc3d/mesh-builder.js";
+import { generateEntityFragment, generateEntityVertex } from "../vfx-studio/sdk/mc3d/glsl-templates.js";
 import { exportVfxToMc3d } from "../vfx-studio/sdk/mc3d/exporter.js";
 import { createStudioHostHandlers } from "../vfx-studio/host/core-handlers.mjs";
 
@@ -43,16 +50,19 @@ function parsePngStats(filePath) {
 }
 
 function measureMeshBounds(mesh) {
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
   for (let i = 0; i < mesh.positions.length; i += 3) {
     const x = mesh.positions[i];
     const y = mesh.positions[i + 1];
+    const z = mesh.positions[i + 2];
     if (x < minX) minX = x;
     if (x > maxX) maxX = x;
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
   }
-  return { width: maxX - minX, height: maxY - minY };
+  return { width: maxX - minX, height: maxY - minY, depth: maxZ - minZ };
 }
 
 test("compileMc3dScene handles mc3d templates, V2.9 composite contracts, and non-square WxH stage metrics", () => {
@@ -284,4 +294,100 @@ test("host exportMc3d handler exports into _mc3d_exports and vfx.mjs mc preserve
   } finally {
     fs.rmSync(tmpWork, { recursive: true, force: true });
   }
+});
+
+test("buildVoxelSolidFromFrame generates watertight sculpted 3D solids with closed side walls for square & tall frames", () => {
+  const reg = createRegistry();
+  const slashTpl = JSON.parse(fs.readFileSync(path.join(ROOT, "vfx-studio/sdk/templates/mc3d_molten_slash.vfx.json"), "utf8"));
+  const clipProj = compileVfxFile(slashTpl, reg);
+  const clipRes = renderClip(clipProj, reg);
+  const sceneSq = compileMc3dScene(slashTpl, reg, clipRes);
+  const midF = Math.floor(clipRes.frames.length * 0.45);
+  const fr = clipRes.frames[midF];
+  const merged = new Uint8Array(clipRes.width * clipRes.height * 4);
+  for (let i = 0; i < merged.length; i += 4) {
+    const fa = fr.front[i + 3] / 255;
+    const ba = fr.back[i + 3] / 255;
+    const a = fa + ba * (1 - fa);
+    merged[i + 3] = Math.round(a * 255);
+    if (a > 0) {
+      merged[i] = Math.round((fr.front[i] * fa + fr.back[i] * ba * (1 - fa)) / a);
+      merged[i + 1] = Math.round((fr.front[i + 1] * fa + fr.back[i + 1] * ba * (1 - fa)) / a);
+      merged[i + 2] = Math.round((fr.front[i + 2] * fa + fr.back[i + 2] * ba * (1 - fa)) / a);
+    }
+  }
+
+  const solidSq = buildVoxelSolidFromFrame(merged, clipRes.width, clipRes.height, sceneSq.layers[0], sceneSq);
+  assert.ok(solidSq, "Expected watertight 3D solid from molten slash frame");
+  assert.equal(solidSq.voxelSolid, true);
+  assert.ok(solidSq.vertexCount > 50 && solidSq.vertexCount < 65535);
+  assert.ok(solidSq.sideWallQuads > 20, `Expected closed perimeter side walls, got ${solidSq.sideWallQuads}`);
+  assert.equal(solidSq.extras[1], 5);
+  const bSq = measureMeshBounds(solidSq);
+  assert.ok(bSq.depth > 0.05, `Expected genuine 3D Z depth > 0.05, got ${bSq.depth}`);
+
+  // Non-square 128x384 pillar solid
+  const W = 128, H = 384;
+  const tallRgba = new Uint8Array(W * H * 4);
+  for (let y = 24; y < 360; y++) {
+    for (let x = 44; x < 84; x++) {
+      const o = (y * W + x) * 4;
+      tallRgba[o] = 255;
+      tallRgba[o + 1] = 200;
+      tallRgba[o + 2] = 60;
+      tallRgba[o + 3] = 255;
+    }
+  }
+  const fTall = createVfxFile("blank", { name: "Tall Solid", pipeline: "mc3d", stage: { width: W, height: H } });
+  fTall.graph.nodes.push({ id: "n1", type: "body", x: 100, y: 100, data: { assetId: "hit_burst" } });
+  const sceneTall = compileMc3dScene(fTall, reg, { width: W, height: H, frameCount: 12, fps: 24 });
+  const solidTall = buildVoxelSolidFromFrame(tallRgba, W, H, sceneTall.layers[0], sceneTall);
+  assert.ok(solidTall && solidTall.voxelSolid);
+  assert.ok(solidTall.vertexCount < 65535);
+  assert.ok(solidTall.sideWallQuads > 40);
+  const bTall = measureMeshBounds(solidTall);
+  assert.ok(bTall.height > bTall.width * 2.0, `Expected tall 3D solid ratio h > 2w, got ${bTall.width}x${bTall.height}`);
+});
+
+test("buildVolumetric3dMesh produces closed 360-degree 3D geometry across all volumetric modes", () => {
+  const reg = createRegistry();
+  const baseFile = createVfxFile("blank", { name: "Vol Test", pipeline: "mc3d" });
+  baseFile.graph.nodes.push({ id: "n1", type: "body", x: 100, y: 100, data: { assetId: "hit_burst" } });
+  const scene = compileMc3dScene(baseFile, reg);
+  const modes = ["sphere", "dome", "cylinder", "beam3d", "projectile3d", "ground_ring", "orbit3d"];
+  for (const mode of modes) {
+    assert.equal(isVolumetricMeshMode(mode), true);
+    const layer = { ...scene.layers[0], meshMode: mode };
+    const mesh = buildVolumetric3dMesh(layer, scene);
+    assert.equal(mesh.volumetric3d, true);
+    assert.equal(mesh.extras[1], 6, `Expected kind=6 for volumetric mode ${mode}`);
+    assert.ok(mesh.indexCount > 100, `Expected rich 3D triangles for ${mode}`);
+    const bounds = measureMeshBounds(mesh);
+    assert.ok(bounds.width > 0.5 && bounds.depth > 0.5, `Expected full 3D X/Z extents for ${mode}, got ${JSON.stringify(bounds)}`);
+    if (mode !== "ground_ring") {
+      assert.ok(bounds.height > 0.2, `Expected positive Y height for ${mode}`);
+    }
+  }
+});
+
+test("buildBedrockPolyMeshGeo and GLSL templates emit closed lenticular shell + 32x16 volumetric surface and validate all templates", () => {
+  const reg = createRegistry();
+  const geo = buildBedrockPolyMeshGeo("geometry.test_solid", { width: 10, height: 10 });
+  const polyMesh = geo["minecraft:geometry"][0].bones[0].poly_mesh;
+  const kind0Y = new Set();
+  for (let i = 0; i < polyMesh.positions.length; i++) {
+    const k = Math.floor(polyMesh.uvs[i][0] * 64);
+    if (k === 0) kind0Y.add(polyMesh.positions[i][1]);
+  }
+  assert.deepEqual([...kind0Y].sort((a, b) => a - b), [-1, 1], "Kind 0 must contain only Front (+1) and Back (-1) closed shells (no floating mid slices)");
+
+  const kind3Verts = polyMesh.positions.filter((_, i) => Math.floor(polyMesh.uvs[i][0] * 64) === 3).length;
+  assert.equal(kind3Verts, 33 * 17, "Kind 3 must match 32x16 grid vertex count");
+
+  const tpl = JSON.parse(fs.readFileSync(path.join(ROOT, "vfx-studio/sdk/templates/mc3d_molten_slash.vfx.json"), "utf8"));
+  const scene = compileMc3dScene(tpl, reg);
+  const vSrc = generateEntityVertex("pixvfx", "slash", scene);
+  const fSrc = generateEntityFragment("pixvfx", "slash", scene);
+  assert.ok(vSrc.includes("varying vec3 vLocalRay;"));
+  assert.ok(fSrc.includes("hitFound"));
 });

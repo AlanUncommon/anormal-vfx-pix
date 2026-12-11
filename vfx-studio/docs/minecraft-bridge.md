@@ -129,7 +129,7 @@ node vfx-studio/sdk/cli/vfx.mjs mc <file.vfx.json> <忽略> --pack "<path/to/you
 
 ### 1. 节点类型与 WebGL1 实时 3D 预览
 
-- **6 种 MC 3D 网格着色器（`mc_shader`）**：`mc_energy_mesh`（原画保真 3D 弯曲体素挤出 + 双遍本体/高光泛光）、`mc_ink_gold`（水墨流金双遍，`VFX_PASS_INK` 浓墨 + 加色金丝/金箔）、`mc_plasma_volumetric`（体积等离子/黑洞）、`mc_hex_shield`（六边形晶壳 + 第一人称中心淡出）、`mc_magic_sigil`（逐代法阵刻纹）、`mc_pixel_relief`（高厚像素体素浮雕 3D）。支持 `ribbon3d` / `cylinder` / `sphere` / `dome` / `ground_ring` / `relief3d` 以及反圆环拓扑 `cone60`（60° 冲击扇锥）、`rupture`（3D 地裂断层）、`wave_crest`（3D 浪涌曲面），并提供 `3D 弯曲包络`、`3D 立体厚度`、`深度接触光边（Contact Rim）` 与 `双相 Curl Flowmap 流动强度` 实时调节。
+- **6 种 MC 3D 网格着色器（`mc_shader`）**：`mc_energy_mesh`（水密 3D 体素雕刻网格 / 360° 封闭立体曲面 + 双遍本体/高光泛光）、`mc_ink_gold`（水墨流金双遍，`VFX_PASS_INK` 浓墨 + 加色金丝/金箔）、`mc_plasma_volumetric`（体积等离子/黑洞）、`mc_hex_shield`（六边形晶壳 + 第一人称中心淡出）、`mc_magic_sigil`（逐代法阵刻纹）、`mc_pixel_relief`（水密像素轮廓 3D 立体浮雕）。支持 `ribbon3d` / `cylinder` / `sphere` / `dome` / `ground_ring` / `relief3d` 以及反圆环拓扑 `cone60`（60° 冲击扇锥）、`rupture`（3D 地裂断层）、`wave_crest`（3D 浪涌曲面），并提供 `3D 弯曲包络`、`3D 立体厚度`、`深度接触光边（Contact Rim）` 与 `双相 Curl Flowmap 流动强度` 实时调节。
 - **6 种 MC 深度后处理阶段（`mc_postfx`）**：`mc_bloom`（1/4 分辨率 2×2 最亮加权 0.75 + 保色相封顶 + 软肩合成）、`mc_depth_light`（深度地形打光 + 草地防黄绿 + 朝天表面焦痕）、`mc_depth_outline`（高阈值反深度轮廓熔线）、`mc_env_darken`（空间前沿压暗）、`mc_space_warp`（局部 3D 扭曲 + 深度防撕裂）、`mc_impact_frame`（峰值冲击帧）。
 - **VFX Studio 右侧预览默认保持 `2D 像素` 模式**，打开 `mc3d` 模板时自动切换、亦可在顶部随时一键切换至 `3D MC` 视图（并展示 `导出 MC 3D (RP+BP)` 按钮），内置草地、三阶石阶、墙体、水池、树木树冠、受击假人与第一人称手持模型，支持 `third`/`first`/`top`/`free` 视角、`day_plains`/`dusk_ruins`/`night_arena`/`dark_lab` 环境及 `final`/`mesh_only`/`bloom_extract`/`depth` 通道排查；若浏览器不支持 WebGL1 则自动回退至 `2D 像素`。
 
@@ -145,7 +145,7 @@ node vfx-studio/sdk/cli/vfx.mjs mc3d vfx-studio/sdk/templates out/mc3d --ns pixv
 
 导出结构：
 
-- `RP/models/entity/<ns>_<slug>.geo.json`：基岩 `1.12.0` 参数化 `poly_mesh`（Kind 0 立体曲面/管束/法阵、Kind 1 48 枚速度拉伸 3D 火花、Kind 2 中心耀斑、Kind 3 24×12 封闭球壳/穹顶）。
+- `RP/models/entity/<ns>_<slug>.geo.json`：基岩 `1.12.0` 参数化 `poly_mesh`（Kind 0 闭合双壳水密曲面 + 4 边封闭裙墙、Kind 1 48 枚速度拉伸 3D 火花、Kind 2 中心耀斑、Kind 3 32×16 封闭 360° 立体曲面）。
 - `RP/shaders/glsl/`：`// __multiversion__` ES100/ES300 兼容着色器，`WORLD` 列向量逆变换 + `WORLDVIEWPROJ`，`VFX_TAG = 7.0` 显式可见门控，`[0.05..0.5]` Alpha 泛光标记，以及 5-Pass 深度后处理链（Pass 0 仅此遍开 `depth_enable: true` + `viewZ < 0.22` 第一人称豁免 + 仅特效发射覆盖写入 Alpha；Pass 1..3 `0.25x`；Pass 4 `TEXTURE_3` 桥接合成）。
 - `RP/materials/entity.material` & `postprocess.material`：增量合并（损坏 JSON 先自动 `.bak` 备份）。
 - `RP/textures/<ns>/`：`*_frames.png`（`Point` 锐利点采样原画像素序列帧图集）、`*_noise.png`（256×256 四方连续 3 通道噪声贴图，`A=255`）与 `*_flow.png`（256×256 无散度 2D Curl-Noise 双相流动贴图，`A=255`）。

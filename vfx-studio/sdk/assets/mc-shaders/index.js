@@ -45,7 +45,7 @@ export default [
     tag: "前向3D",
     shaderKind: "mc_energy_mesh",
     blendMode: "dual_body_glow",
-    description: "原画保真 3D 弯曲体素挤出 + 实心暗边本体 + 刃口流光与 [0.05..0.5] 泛光标记",
+    description: "水密 3D 体素浮雕网格 / 360° 封闭立体曲面 + 实心暗边本体 + 刃口流光与 [0.05..0.5] 泛光标记",
     params: shared3dParams({ meshMode: "auto", scaleBlocks: 3.4, curvature: 0.55, extrudeDepth: 0.18, glowWeight: 0.85, fresnelPower: 2.0, dissolveSharp: 0.65, noiseSpeed: 1.6 })
   },
   {
@@ -95,7 +95,7 @@ export default [
     tag: "浮雕3D",
     shaderKind: "mc_pixel_relief",
     blendMode: "alpha_glow",
-    description: "多层深度挤出采样烘焙像素序列帧 + 锐利暗锚边与泛光标记，完整保留自定义/AI 像素主体",
+    description: "水密体素轮廓雕刻 3D 立体网格 + 封闭斜切侧壁与泛光标记，完整保留自定义/AI 像素主体",
     params: shared3dParams({ meshMode: "relief3d", scaleBlocks: 3.0, elevation: 1.1, glowWeight: 0.85, fresnelPower: 1.8, dissolveSharp: 0.4, noiseSpeed: 1.0 })
   }
 ];
