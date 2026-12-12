@@ -105,6 +105,7 @@ export const StageViewport: React.FC = () => {
   const [stageOptsOpen, setStageOptsOpen] = useState(false);
   const [sizePopOpen, setSizePopOpen] = useState(false);
   const [spriteExportOpen, setSpriteExportOpen] = useState(false);
+  const [stage3dReady, setStage3dReady] = useState(0);
   const [draftW, setDraftW] = useState(128);
   const [draftH, setDraftH] = useState(128);
   const [rescaleExisting, setRescaleExisting] = useState(false);
@@ -247,38 +248,55 @@ export const StageViewport: React.FC = () => {
 
   // Lazy-mount WebGL1 Stage3D strictly when workspaceMode === "3d"
   useEffect(() => {
-    if (workspaceMode !== "3d" || !file || !canvas3dRef.current) return;
+    if (workspaceMode !== "3d" || !rightDockOpen || !canvas3dRef.current) return;
     let cancelled = false;
+    const canvasEl = canvas3dRef.current;
 
     (async () => {
-      if (!stage3dRef.current) {
-        const mod = await import("@sdk/mc3d/stage-3d.js");
-        if (cancelled || !canvas3dRef.current) return;
-        stage3dRef.current = new mod.Stage3D(canvas3dRef.current);
+      const mod = await import("@sdk/mc3d/stage-3d.js");
+      if (cancelled || !canvas3dRef.current) return;
+      if (stage3dRef.current && stage3dRef.current.canvas !== canvasEl) {
+        stage3dRef.current.destroy?.();
+        stage3dRef.current = null;
       }
-      const s3d = stage3dRef.current;
-      if (!s3d?.ok) return;
-      const scene = compileMc3dScene(file, registry, clipRuntime.render || null);
-      s3d.setScene(scene);
-      s3d.setOptions({
-        cameraMode: file.stage?.cameraMode || "third",
-        mcEnv: file.stage?.mcEnv || "dusk_ruins",
-        debugPass: file.stage?.debugPass || "final",
-        postfxEnabled: true
-      });
-      s3d.render(currentFrame, currentFrame / 24, clipRuntime.render || null);
+      if (!stage3dRef.current) {
+        const inst = new mod.Stage3D(canvasEl);
+        stage3dRef.current = inst;
+        if (!inst.ok) {
+          showToast(t("stage.toastWebglUnavailable"));
+        }
+        setStage3dReady(v => v + 1);
+      }
     })();
 
     return () => {
       cancelled = true;
-    };
-  }, [workspaceMode, file, registry, clipRuntime.render, clipRuntime.version, currentFrame]);
-
-  useEffect(() => {
-    if (workspaceMode === "2d") {
+      stage3dRef.current?.destroy?.();
       stage3dRef.current = null;
-    }
-  }, [workspaceMode]);
+    };
+  }, [workspaceMode, rightDockOpen]);
+
+  // Compile 3D scene & upload GPU meshes only when graph/assets/render-clip change
+  useEffect(() => {
+    const s3d = stage3dRef.current;
+    if (workspaceMode !== "3d" || !rightDockOpen || !file || !s3d?.ok) return;
+    const scene = compileMc3dScene(file, registry, clipRuntime.render || null);
+    s3d.setScene(scene);
+  }, [workspaceMode, rightDockOpen, stage3dReady, file, registry, clipRuntime.render, clipRuntime.version]);
+
+  // Render current frame & camera/environment/postfx options cheaply
+  useEffect(() => {
+    const s3d = stage3dRef.current;
+    if (workspaceMode !== "3d" || !rightDockOpen || !file || !s3d?.ok) return;
+    const fps = clipRuntime.render?.fps || file.playback?.fps || 24;
+    s3d.setOptions({
+      cameraMode: file.stage?.cameraMode || "third",
+      mcEnv: file.stage?.mcEnv || "dusk_ruins",
+      debugPass: file.stage?.debugPass || "final",
+      postfxEnabled: file.stage?.postfxEnabled !== false
+    });
+    s3d.render(currentFrame, currentFrame / fps, clipRuntime.render || null);
+  }, [workspaceMode, rightDockOpen, stage3dReady, file, clipRuntime.render, clipRuntime.version, currentFrame]);
 
   // Paint Waveform
   useEffect(() => {
@@ -390,8 +408,7 @@ export const StageViewport: React.FC = () => {
       else if (fmt === "mc3d" && file) {
         try {
           const res = await getHostBridge().exportMc3d(file, {
-            namespace: "pixvfx",
-            outSubdir: studioSettings.exportDir || undefined
+            namespace: "pixvfx"
           });
           showToast(t("stage.toastMc3dExported", { dir: res.relOutDir }));
         } catch (err: any) {
@@ -544,7 +561,7 @@ export const StageViewport: React.FC = () => {
           )}
 
           {workspaceMode === "3d" && stageOptsOpen && (
-            <div className="v2-pop-menu" style={{ right: 0, top: "calc(100% + 6px)", width: 210, padding: 10, gap: 8 }}>
+            <div className="v2-pop-menu" style={{ right: 0, top: "calc(100% + 6px)", width: 230, padding: 10, gap: 8 }}>
               <div className="v2-field">
                 <label>{t("stage.cameraLabel")}</label>
                 <select
@@ -557,6 +574,50 @@ export const StageViewport: React.FC = () => {
                   <option value="top">{t("stage.cameraTop")}</option>
                   <option value="free">{t("stage.cameraFree")}</option>
                 </select>
+              </div>
+              <div className="v2-field">
+                <label>{t("stage.envLabel")}</label>
+                <select
+                  className="v2-select"
+                  value={file?.stage?.mcEnv || "dusk_ruins"}
+                  onChange={e => updateStageSetting({ mcEnv: e.target.value })}
+                >
+                  <option value="dusk_ruins">{t("stage.envDuskRuins")}</option>
+                  <option value="day_plains">{t("stage.envDayPlains")}</option>
+                  <option value="night_arena">{t("stage.envNightArena")}</option>
+                  <option value="dark_lab">{t("stage.envDarkLab")}</option>
+                </select>
+              </div>
+              <div className="v2-field">
+                <label>{t("stage.debugPassLabel")}</label>
+                <select
+                  className="v2-select"
+                  value={file?.stage?.debugPass || "final"}
+                  onChange={e => updateStageSetting({ debugPass: e.target.value })}
+                >
+                  <option value="final">{t("stage.passFinal")}</option>
+                  <option value="mesh_only">{t("stage.passMeshOnly")}</option>
+                  <option value="bloom_extract">{t("stage.passBloomExtract")}</option>
+                  <option value="depth">{t("stage.passDepth")}</option>
+                </select>
+              </div>
+              <label className="v2-export-check">
+                <input
+                  type="checkbox"
+                  checked={file?.stage?.postfxEnabled !== false}
+                  onChange={e => updateStageSetting({ postfxEnabled: e.target.checked })}
+                />
+                <span>{t("stage.postfxToggle")}</span>
+              </label>
+              <button
+                type="button"
+                className="v2-btn sm"
+                onClick={() => stage3dRef.current?.resetOrbit?.()}
+              >
+                {t("stage.resetOrbit")}
+              </button>
+              <div style={{ fontSize: 10, color: "var(--text-3)", lineHeight: 1.35 }}>
+                {t("stage.orbitHint")}
               </div>
             </div>
           )}
@@ -576,7 +637,14 @@ export const StageViewport: React.FC = () => {
               />
             </>
           ) : (
-            <canvas key="stage-3d-canvas" ref={canvas3dRef} className="v2-stage-canvas" width={384} height={384} />
+            <canvas
+              key="stage-3d-canvas"
+              ref={canvas3dRef}
+              className="v2-stage-canvas"
+              width={384}
+              height={384}
+              style={{ cursor: "grab", touchAction: "none" }}
+            />
           )}
         </div>
 

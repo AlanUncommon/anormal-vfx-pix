@@ -62,6 +62,7 @@ export interface VfxFile {
     cameraMode?: string;
     mcEnv?: string;
     debugPass?: string;
+    postfxEnabled?: boolean;
   };
   meta?: Record<string, any>;
 }

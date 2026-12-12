@@ -541,7 +541,8 @@ export function createStudioHostHandlers({ studioDir, projectsDir, templatesDir 
           postName: e.postName,
           soundName: e.soundName
         })),
-        validation: res3d.validation
+        validation: res3d.validation,
+        errors: res3d.validation?.errors || []
       };
     },
 

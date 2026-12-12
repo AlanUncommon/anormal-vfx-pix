@@ -186,9 +186,13 @@ export function generateEntityVertex(ns, slug, scene) {
   const elevation = params.elevation ?? 1.0;
   const curvature = params.curvature ?? 0.55;
   const extrudeDepth = params.extrudeDepth ?? 0.18;
+  const rawAx = Number(scene?.stage?.aspectX ?? 1.0);
+  const rawAy = Number(scene?.stage?.aspectY ?? 1.0);
+  const aspectX = Math.max(0.45, Math.min(2.2, Number.isFinite(rawAx) ? rawAx : 1.0));
+  const aspectY = Math.max(0.45, Math.min(2.2, Number.isFinite(rawAy) ? rawAy : 1.0));
 
   return `// __multiversion__
-// Parametric 3D Curved Voxel-Extruded Pixel-Art Vertex Shader for ${ns}:${slug}
+// Watertight 3D Sculpted Solid & 360° Volumetric Vertex Shader for ${ns}:${slug}
 // Uses WORLD column-inverse projection + WORLDVIEWPROJ (K-12) and VFX_TAG=7.0 gate (R16).
 #include "vertexVersionSimple.h"
 #include "uniformWorldConstants.h"
@@ -205,9 +209,10 @@ attribute vec4 POSITION;
 attribute vec2 TEXCOORD_0;
 
 varying vec2 vUv;
-varying vec4 vMeta;      // (kind, zfOrEdge, ageNorm, slotNorm)
+varying vec4 vMeta;      // (kind, sideSignOrEdge, ageNorm, bevelNorm)
 varying vec3 vWorldNorm;
 varying vec3 vViewDir;
+varying vec3 vLocalRay;
 
 // Convert world-space delta to actor-local coordinates via WORLD columns (K-12)
 vec3 vfxToLocal(vec3 worldDelta) {
@@ -239,6 +244,7 @@ void main() {
     vMeta = vec4(0.0);
     vWorldNorm = vec3(0.0, 1.0, 0.0);
     vViewDir = vec3(0.0, 0.0, 1.0);
+    vLocalRay = vec3(0.0, 0.0, -1.0);
     return;
   }
 
@@ -253,97 +259,187 @@ void main() {
   float camYaw = EXTRA_ACTOR_UNIFORM4.x;
   float camPitch = EXTRA_ACTOR_UNIFORM4.y;
   vec3 camFwd = vfxSafeNorm3(vec3(cos(camPitch) * sin(camYaw), sin(camPitch), cos(camPitch) * cos(camYaw)));
-  vec3 camRight = vfxSafeNorm3(cross(vec3(0.0, 1.0, 0.0), camFwd) + vec3(0.0001, 0.0, 0.0));
-  vec3 camUp = vfxSafeNorm3(cross(camFwd, camRight));
 
   float kind = floor(TEXCOORD_0.x * 64.0);
   float s = clamp(POSITION.x / 16.0, 0.0, 1.0);
   float w = clamp(POSITION.z / 16.0, 0.0, 1.0);
   float slot = POSITION.y;
 
+  float aspectX = ${fmtF(aspectX)};
+  float aspectY = ${fmtF(aspectY)};
+  float halfX = scale * 0.56 * aspectX;
+  float halfY = scale * 0.56 * aspectY;
+  float curv = ${fmtF(curvature)};
+
+  bool isVolumetric = (
+    abs(meshMode - 1.0) < 0.5 ||
+    abs(meshMode - 2.0) < 0.5 ||
+    abs(meshMode - 3.0) < 0.5 ||
+    abs(meshMode - 4.0) < 0.5 ||
+    abs(meshMode - 6.0) < 0.5 ||
+    abs(meshMode - 7.0) < 0.5 ||
+    abs(meshMode - 8.0) < 0.5
+  );
+
   vec3 localDelta = vec3(0.0);
-  vec3 localNorm = vec3(0.0, 1.0, 0.0);
+  vec3 localNorm = vec3(0.0, 0.0, 1.0);
+  vec3 localTan = vec3(1.0, 0.0, 0.0);
+  vec3 localBitan = vec3(0.0, -1.0, 0.0);
   vec2 outUv = vec2(s, w);
-  float edgeVal = 0.0;
+  float metaY = 0.0;
+  float metaW = 0.5;
 
-  if (kind < 0.5) {
-    // Kind 0: 16x16 x 5-slice curved 3D pixel-art voxel volume
-    float zf = clamp(slot / 4.0, 0.0, 1.0) * 2.0 - 1.0;
-    float halfSz = scale * 0.56;
-    float curv = ${fmtF(curvature)};
-    float sliceOff = zf * scale * ${fmtF(extrudeDepth)} * 0.5;
+  if (isVolumetric && abs(kind - 3.0) < 0.5) {
+    // Kind 3: True 360-degree closed volumetric 3D surface
+    metaY = 1.0;
+    metaW = 0.8;
+    if (abs(meshMode - 2.0) < 0.5) {
+      float theta = s * VFX_TAU;
+      float phi = w * VFX_PI;
+      float sp = sin(phi);
+      float cp = cos(phi);
+      float ct = cos(theta);
+      float st = sin(theta);
+      localDelta = vec3(sp * ct * halfX * 0.85, cp * halfY * 0.85, sp * st * halfX * 0.85);
+      localNorm = vfxSafeNorm3(vec3(sp * ct, cp, sp * st));
+      outUv = vec2(s, w);
+    } else if (abs(meshMode - 3.0) < 0.5) {
+      float theta = s * VFX_TAU;
+      float phi = w * VFX_PI * 0.5;
+      float sp = sin(phi);
+      float cp = cos(phi);
+      float ct = cos(theta);
+      float st = sin(theta);
+      localDelta = vec3(sp * ct * halfX * 1.05, cp * halfY * 0.92 - ${fmtF(elevation)} + 0.05, sp * st * halfX * 1.05);
+      localNorm = vfxSafeNorm3(vec3(sp * ct, cp, sp * st));
+      outUv = clamp(vec2(0.5 + 0.5 * sp * ct, 0.5 + 0.5 * sp * st), vec2(0.002), vec2(0.998));
+    } else if (abs(meshMode - 4.0) < 0.5) {
+      float theta = s * VFX_TAU;
+      float rad = w;
+      float ct = cos(theta);
+      float st = sin(theta);
+      localDelta = vec3(ct * halfX * 1.08 * rad, 0.04 - ${fmtF(elevation)}, st * halfY * 1.08 * rad);
+      localNorm = vec3(0.0, 1.0, 0.0);
+      outUv = clamp(vec2(0.5 + 0.5 * ct * rad, 0.5 + 0.5 * st * rad), vec2(0.002), vec2(0.998));
+    } else if (abs(meshMode - 8.0) < 0.5) {
+      float theta = s * VFX_TAU;
+      float phi = w * VFX_TAU;
+      float ct = cos(theta);
+      float st = sin(theta);
+      float cp = cos(phi);
+      float sp = sin(phi);
+      float rad = halfX * 0.92 + cp * scale * 0.14;
+      float tiltY = sin(theta * 2.0) * scale * 0.12 + sp * scale * 0.14;
+      localDelta = vec3(ct * rad, tiltY, st * rad);
+      localNorm = vfxSafeNorm3(vec3(ct * cp, sp, st * cp));
+      outUv = vec2(s, clamp(0.5 + 0.45 * sp, 0.01, 0.99));
+    } else if (abs(meshMode - 1.0) < 0.5) {
+      float theta = s * VFX_TAU;
+      float ct = cos(theta);
+      float st = sin(theta);
+      float rad = scale * 0.42 * aspectX * (0.88 + 0.22 * (1.0 - w));
+      localDelta = vec3(ct * rad, (1.0 - 2.0 * w) * halfY, st * rad);
+      localNorm = vfxSafeNorm3(vec3(ct, 0.08, st));
+      outUv = vec2(s, w);
+    } else {
+      // beam3d (6) / projectile3d (7): 360-degree longitudinal tapered tube along +Z
+      float theta = w * VFX_TAU;
+      float ct = cos(theta);
+      float st = sin(theta);
+      float taper = meshMode > 6.5 ? (0.15 + 0.85 * s) : 1.0;
+      float rad = scale * 0.28 * aspectY * taper;
+      float lz = (s - 0.5) * scale * 1.45 * aspectX;
+      localDelta = vec3(ct * rad, st * rad, lz);
+      localNorm = vfxSafeNorm3(vec3(ct, st, 0.0));
+      outUv = vec2(s, clamp(0.5 + 0.42 * st, 0.01, 0.99));
+    }
+  } else if (!isVolumetric && kind < 0.5) {
+    // Kind 0: Watertight closed curved lenticular shell (Front slot=+1, Back slot=-1 + skirts)
+    float sideSign = clamp(slot, -1.0, 1.0);
+    float bevel = 0.28 + 0.72 * sin(s * VFX_PI) * sin(w * VFX_PI);
+    float offsetN = sideSign * scale * ${fmtF(extrudeDepth)} * 0.5 * bevel;
     float nx = s * 2.0 - 1.0;
-    float ny = 1.0 - 2.0 * w; // w=0 top (+Y), w=1 bottom (-Y)
-    edgeVal = zf;
+    float ny = 1.0 - 2.0 * w;
+    metaY = sideSign;
+    metaW = bevel;
 
-    if (abs(meshMode - 4.0) < 0.5 || abs(meshMode - 3.0) < 0.5) {
-      float r2 = clamp(nx * nx + ny * ny, 0.0, 1.0);
-      float domeLift = (1.0 - r2) * scale * 0.16 * curv;
-      localDelta = vec3(nx * halfSz, 0.06 + domeLift + sliceOff, -ny * halfSz);
-      localNorm = vfxSafeNorm3(vec3(nx * 0.35 * curv, 1.0, -ny * 0.35 * curv));
-    } else if (abs(meshMode - 2.0) < 0.5 || abs(meshMode - 8.0) < 0.5) {
-      float ang = nx * 1.55 * max(0.28, curv);
-      float rad = halfSz * 0.90 + sliceOff;
-      localDelta = vec3(sin(ang) * rad, ny * halfSz, cos(ang) * rad - halfSz * 0.32);
-      localNorm = vfxSafeNorm3(vec3(sin(ang), ny * 0.25, cos(ang)));
-    } else if (abs(meshMode - 10.0) < 0.5) {
-      // cone60: 60-degree frontal shock cone
+    vec3 basePt = vec3(nx * halfX, ny * halfY, 0.0);
+    if (abs(meshMode - 10.0) < 0.5) {
       float az = nx * 0.523599 * max(0.45, curv);
       float dist = (0.18 + (1.0 - w) * 0.96) * scale * 0.65;
-      float rCone = dist * 0.58 + sliceOff;
-      localDelta = vec3(sin(az) * rCone, ny * halfSz * (0.28 + 0.72 * (1.0 - w)), cos(az) * dist - scale * 0.25);
+      float rCone = dist * 0.58 * aspectX;
+      basePt = vec3(sin(az) * rCone, ny * halfY * (0.28 + 0.72 * (1.0 - w)), cos(az) * dist - scale * 0.25);
       localNorm = vfxSafeNorm3(vec3(sin(az), 0.35, cos(az)));
+      localTan = vfxSafeNorm3(vec3(cos(az), 0.0, -sin(az)));
+      localBitan = vfxSafeNorm3(cross(localNorm, localTan));
     } else if (abs(meshMode - 11.0) < 0.5) {
-      // rupture: fault-line ground fissure + vertical eruption wall
       float jag = sin(nx * 14.0) * scale * 0.045 * curv;
       if (ny < 0.0) {
-        localDelta = vec3(nx * halfSz + jag, 0.05 + sliceOff * 0.4, -ny * halfSz * 0.85 + jag);
+        basePt = vec3(nx * halfX + jag, 0.05, -ny * halfY * 0.85 + jag);
         localNorm = vec3(0.0, 1.0, 0.0);
+        localTan = vec3(1.0, 0.0, 0.0);
+        localBitan = vec3(0.0, 0.0, 1.0);
       } else {
-        localDelta = vec3(nx * halfSz + jag, ny * halfSz * 1.15, sliceOff + jag);
-        localNorm = vfxSafeNorm3(vec3(sin(nx * 6.0) * 0.2, 0.25, zf >= 0.0 ? 1.0 : -1.0));
+        basePt = vec3(nx * halfX + jag, ny * halfY * 1.15, jag);
+        localNorm = vfxSafeNorm3(vec3(sin(nx * 6.0) * 0.2, 0.25, 1.0));
+        localTan = vec3(1.0, 0.0, 0.0);
+        localBitan = vec3(0.0, -1.0, 0.0);
       }
     } else if (abs(meshMode - 12.0) < 0.5) {
-      // wave_crest: cresting wave curl
       float crest = max(0.0, ny) * max(0.0, ny);
-      float curlZ = crest * scale * 0.48 * curv + cos(nx * 1.1 * curv) * scale * 0.16 * curv + sliceOff;
-      float curlY = ny * halfSz - crest * scale * 0.14 * curv;
-      localDelta = vec3(nx * halfSz * 1.05, curlY, curlZ);
+      float curlZ = crest * scale * 0.48 * curv + cos(nx * 1.1 * curv) * scale * 0.16 * curv;
+      float curlY = ny * halfY - crest * scale * 0.14 * curv * aspectY;
+      basePt = vec3(nx * halfX * 1.05, curlY, curlZ);
       localNorm = vfxSafeNorm3(vec3(nx * 0.2, 0.35 + crest * 0.4, 1.0));
+      localTan = vec3(1.0, 0.0, 0.0);
+      localBitan = vfxSafeNorm3(cross(localNorm, localTan));
     } else if (abs(meshMode - 5.0) < 0.5 || curv <= 0.02) {
-      localDelta = vec3(nx * halfSz, ny * halfSz, sliceOff);
-      localNorm = vec3(0.0, 0.0, zf >= 0.0 ? 1.0 : -1.0);
+      basePt = vec3(nx * halfX, ny * halfY, 0.0);
+      localNorm = vec3(0.0, 0.0, 1.0);
+      localTan = vec3(1.0, 0.0, 0.0);
+      localBitan = vec3(0.0, -1.0, 0.0);
     } else {
       float maxAng = 1.28 * curv;
       float ang = nx * maxAng;
       float sinMax = max(0.22, sin(maxAng));
-      float px = (sin(ang) / sinMax) * halfSz * 0.98 + sin(ang) * sliceOff * 0.45;
-      float pz = (cos(ang) - 0.56) * halfSz * 0.82 * curv + cos(ang) * sliceOff;
-      float py = ny * halfSz + (1.0 - nx * nx) * scale * 0.06 * curv;
-      localDelta = vec3(px, py, pz);
-      localNorm = vfxSafeNorm3(vec3(sin(ang), ny * 0.2, cos(ang)));
+      float px = (sin(ang) / sinMax) * halfX * 0.98;
+      float pz = (cos(ang) - 0.56) * halfX * 0.82 * curv;
+      float py = ny * halfY + (1.0 - nx * nx) * scale * 0.06 * curv;
+      basePt = vec3(px, py, pz);
+      localNorm = vfxSafeNorm3(vec3(sin(ang), ny * 0.14, cos(ang)));
+      localTan = vfxSafeNorm3(vec3(cos(ang), 0.0, -sin(ang)));
+      localBitan = vfxSafeNorm3(cross(localNorm, localTan));
     }
+    localDelta = basePt + localNorm * offsetN;
+    localNorm = sideSign >= 0.0 ? localNorm : -localNorm;
   } else {
-    // Collapse secondary procedural slots when pixel-art volume is active
+    // Collapse inactive primitive kind cleanly
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vUv = vec2(0.0);
     vMeta = vec4(kind, 0.0, age, 0.0);
     vWorldNorm = vec3(0.0, 1.0, 0.0);
     vViewDir = -camFwd;
+    vLocalRay = vec3(0.0, 0.0, -1.0);
     return;
   }
 
   localDelta = vfxApplyTilt(localDelta);
   vec3 worldDelta = rgt * localDelta.x + upAxis * (localDelta.y + ${fmtF(elevation)}) + fwd * localDelta.z;
-  vec3 worldNorm = vfxSafeNorm3(rgt * localNorm.x + upAxis * localNorm.y + fwd * localNorm.z);
+  vec3 tNorm = vfxApplyTilt(localNorm);
+  vec3 tTan = vfxApplyTilt(localTan);
+  vec3 tBitan = vfxApplyTilt(localBitan);
+  vec3 worldNorm = vfxSafeNorm3(rgt * tNorm.x + upAxis * tNorm.y + fwd * tNorm.z);
+  vec3 worldTan = vfxSafeNorm3(rgt * tTan.x + upAxis * tTan.y + fwd * tTan.z);
+  vec3 worldBitan = vfxSafeNorm3(rgt * tBitan.x + upAxis * tBitan.y + fwd * tBitan.z);
 
   vec3 modelPos = vfxToLocal(worldDelta);
   gl_Position = WORLDVIEWPROJ * vec4(modelPos, 1.0);
 
   vUv = outUv;
-  vMeta = vec4(kind, edgeVal, age, slot / 4.0);
+  vMeta = vec4(kind, metaY, age, metaW);
   vWorldNorm = worldNorm;
   vViewDir = -camFwd;
+  vLocalRay = vec3(dot(camFwd, worldTan), dot(camFwd, worldBitan), dot(camFwd, worldNorm));
 }
 `;
 }
@@ -355,15 +451,16 @@ export function generateEntityFragment(ns, slug, scene) {
   const noiseSpeed = params.noiseSpeed ?? 1.4;
   const flowStrength = params.flowStrength ?? 0.35;
   const dissolveSharp = params.dissolveSharp ?? 0.65;
+  const extrudeDepth = params.extrudeDepth ?? 0.18;
   const frameCount = Math.max(1, scene.frameCount || 20);
   const paletteRampCode = buildPaletteRampGlsl(scene.palette);
 
   return `// __multiversion__
-// Faithful Dual-Pass 3D Pixel-Art Volume Fragment Shader for ${ns}:${slug}
+// Watertight 3D Solid Parallax-March & 360° Volumetric Fragment Shader for ${ns}:${slug}
 // TEXTURE_0: Crisp Point-filtered horizontal pixel flipbook strip (${frameCount} frames)
 // TEXTURE_1: Seamless 3-channel noise PNG (A=255) for energy shimmer & gold veins
 // TEXTURE_2: Seamless 2D Curl-Noise Flowmap PNG (A=255) for 2-phase ping-pong UV advection
-// Pass 1 (#ifdef VFX_PASS_BODY): Solid opaque pixel-art body + 3D slice bevel shading (NO bloom markers)
+// Pass 1 (#ifdef VFX_PASS_BODY): Solid opaque pixel-art body + extruded 3D bevel shading (NO bloom markers)
 // Pass 2 (default): Selective hot-core energy shimmer + burning dissolve rim + K-85 bloom markers
 #include "fragmentVersionSimple.h"
 #include "uniformPerFrameConstants.h"
@@ -379,9 +476,10 @@ uniform vec4 EXTRA_ACTOR_UNIFORM3; // (right.xyz, glowWeight)
 uniform vec4 EXTRA_ACTOR_UNIFORM4; // (camYawRad, camPitchRad, VFX_TAG=7.0, meshModeId)
 
 varying vec2 vUv;
-varying vec4 vMeta;      // (kind, zf, ageNorm, slotNorm)
+varying vec4 vMeta;      // (kind, sideSignOrEdge, ageNorm, bevelNorm)
 varying vec3 vWorldNorm;
 varying vec3 vViewDir;
+varying vec3 vLocalRay;
 
 const float VFX_FRAME_COUNT = ${fmtF(frameCount)};
 
@@ -389,10 +487,11 @@ ${paletteRampCode}
 
 void main() {
   float kind = vMeta.x;
-  if (kind >= 0.5) discard;
+  bool isVolSurf = abs(kind - 3.0) < 0.5;
+  if (kind >= 0.5 && !isVolSurf) discard;
 
-  float zf = vMeta.y;
   float age = clamp(vMeta.z, 0.0, 0.999);
+  float bevelNorm = clamp(vMeta.w, 0.0, 1.0);
   float power = EXTRA_ACTOR_UNIFORM1.y;
   float tSec = EXTRA_ACTOR_UNIFORM1.w;
   float shaderMode = floor(EXTRA_ACTOR_UNIFORM2.w + 0.5);
@@ -412,9 +511,33 @@ void main() {
   }
 
   float fIdx = floor(age * VFX_FRAME_COUNT);
-  vec2 frameUv = vec2((fIdx + clamp(localUv.x, 0.002, 0.998)) / VFX_FRAME_COUNT, clamp(localUv.y, 0.002, 0.998));
-  vec4 tex = VFX_TEX2D(TEXTURE_0, frameUv);
-  if (tex.a < 0.08) discard;
+  vec4 tex = vec4(0.0);
+  float hitDepth = 0.0;
+
+  if (isVolSurf) {
+    vec2 frameUv = vec2((fIdx + clamp(localUv.x, 0.002, 0.998)) / VFX_FRAME_COUNT, clamp(localUv.y, 0.002, 0.998));
+    tex = VFX_TEX2D(TEXTURE_0, frameUv);
+    if (tex.a < 0.08) discard;
+  } else {
+    // 8-step ES100 tangent-space parallax thickness march through closed lenticular shell
+    float stepMag = ${fmtF(extrudeDepth)} * 0.22 / 7.0;
+    vec2 rayStep = (vLocalRay.xy / max(abs(vLocalRay.z), 0.32)) * stepMag;
+    bool hitFound = false;
+    for (int i = 0; i < 8; i++) {
+      float fi = float(i);
+      vec2 suv = localUv + rayStep * fi;
+      if (suv.x >= 0.002 && suv.x <= 0.998 && suv.y >= 0.002 && suv.y <= 0.998) {
+        vec2 fUv = vec2((fIdx + suv.x) / VFX_FRAME_COUNT, suv.y);
+        vec4 sTex = VFX_TEX2D(TEXTURE_0, fUv);
+        if (!hitFound && sTex.a >= 0.12) {
+          tex = sTex;
+          hitDepth = fi / 7.0;
+          hitFound = true;
+        }
+      }
+    }
+    if (!hitFound) discard;
+  }
 
   float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
   // 2-Phase Ping-Pong Curl Flowmap UV Advection (zero rigid scroll / loop pop)
@@ -435,10 +558,10 @@ void main() {
   );
 
   #ifdef VFX_PASS_BODY
-    float sliceNorm = zf * 0.5 + 0.5;
-    float isFront = smoothstep(0.65, 0.95, zf);
-    float bevelShade = mix(0.54, 0.90, sliceNorm);
-    vec3 bodyCol = mix(mix(tex.rgb * bevelShade, vfxPaletteRamp(0.16) * 0.55, (1.0 - sliceNorm) * 0.35), tex.rgb, isFront);
+    float bevelShade = mix(0.95, 0.58, hitDepth);
+    vec3 wallTint = vfxPaletteRamp(0.22) * 0.65;
+    vec3 bodyCol = mix(tex.rgb * bevelShade, wallTint, hitDepth * 0.32);
+    bodyCol = mix(bodyCol * 0.90, bodyCol * (0.92 + 0.14 * bevelNorm), 0.45);
 
     #ifdef VFX_PASS_INK
       float inkWeight = smoothstep(0.62, 0.22, lum);
@@ -449,7 +572,7 @@ void main() {
         float hexLine = smoothstep(0.09, 0.02, hx.x);
         bodyCol = mix(bodyCol, vfxPaletteRamp(0.75), hexLine * 0.32);
       } else if (abs(shaderMode - 0.0) < 0.5) {
-        bodyCol += vfxPaletteRamp(0.72) * fresnel * smoothstep(0.38, 0.85, lum) * 0.16;
+        bodyCol += vfxPaletteRamp(0.72) * fresnel * smoothstep(0.38, 0.85, lum) * 0.18;
       }
     #endif
 
@@ -457,25 +580,25 @@ void main() {
     return;
   #endif
 
-  // PASS 2: Selective hot-core energy shimmer + hot dissolve erosion rim + K-85 bloom markers
-  if (zf < 0.35 && abs(zf) > 0.25) discard;
+  // PASS 2: Selective hot-core energy shimmer + extruded rim + K-85 bloom markers
   float hotCore = smoothstep(0.46, 0.90, lum) * tex.a;
+  float wallGlow = smoothstep(0.05, 0.45, hitDepth) * (0.35 + 0.65 * lum) * (0.4 + 0.6 * fresnel);
   float erodeEdge = smoothstep(0.18, 0.36, tex.a) * (1.0 - smoothstep(0.36, 0.78, tex.a)) * smoothstep(0.42, 0.82, n2.b) * ${fmtF(dissolveSharp)};
 
   if (abs(shaderMode - 1.0) < 0.5) {
     float goldVein = exp(-abs(n1.g - 0.56) * 16.0) * smoothstep(0.22, 0.72, lum) * tex.a;
     float goldFoil = step(0.84, n2.b) * tex.a;
-    float gm = clamp((hotCore * 0.75 + goldVein * 0.65 + goldFoil * 0.55), 0.0, 0.92);
+    float gm = clamp((hotCore * 0.75 + goldVein * 0.65 + goldFoil * 0.55 + wallGlow * 0.4), 0.0, 0.92);
     if (gm < 0.04) discard;
     vec3 gCol = mix(vec3(0.95, 0.62, 0.14), vec3(1.0, 0.94, 0.72), gm) * gm * 0.36;
     gl_FragColor = vec4(gCol, vfxEncodeBloomMarker(clamp(gm * glowWeight, 0.0, 0.92)));
     return;
   }
 
-  float combinedHot = clamp(hotCore + erodeEdge * 0.55, 0.0, 1.0);
+  float combinedHot = clamp(hotCore + wallGlow * 0.45 + erodeEdge * 0.55, 0.0, 1.0);
   if (combinedHot < 0.04) discard;
   float shimmer = 0.78 + 0.38 * n1.g + 0.22 * fresnel;
-  vec3 glowRgb = (tex.rgb * hotCore * shimmer * 0.24) + vfxPaletteRamp(0.88) * erodeEdge * 0.22;
+  vec3 glowRgb = (tex.rgb * hotCore * shimmer * 0.24) + vfxPaletteRamp(0.88) * (wallGlow * 0.18 + erodeEdge * 0.22);
   float mxG = max(glowRgb.r, max(glowRgb.g, glowRgb.b));
   if (mxG > 0.44) glowRgb *= 0.44 / mxG;
   float bloomAmt = clamp(combinedHot * (0.76 + 0.24 * n2.b) * glowWeight, 0.0, 0.92);
