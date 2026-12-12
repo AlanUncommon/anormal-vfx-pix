@@ -695,6 +695,8 @@ export function createStudioHostHandlers({ studioDir, projectsDir, templatesDir 
             avoidLaneIds: Array.isArray(body?.avoidLaneIds) ? body.avoidLaneIds : [],
             parentContract: body?.parentContract || null,
             explicitCardIds: Array.isArray(body?.explicitCardIds) ? body.explicitCardIds : [],
+            editSpec: body?.editSpec && typeof body.editSpec === "object" ? body.editSpec : null,
+            editDecision: body?.editDecision && typeof body.editDecision === "object" ? body.editDecision : null,
             resumeThinking,
             resumeCode,
             signal: abortCtrl.signal,

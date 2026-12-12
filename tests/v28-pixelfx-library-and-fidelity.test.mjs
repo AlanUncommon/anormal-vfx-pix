@@ -198,7 +198,7 @@ test("4D referenceFidelity slider governs temperature, L1/L2 depth, auto-matchin
   assert.equal(high.tier, "strict");
   assert.ok(low.temperature > mid.temperature && mid.temperature > high.temperature, "Temperature must decrease monotonically");
   assert.equal(low.autoMatchLimit, 0);
-  assert.equal(low.explicitCardLevel, "L1");
+  assert.equal(low.explicitCardLevel, "L2");
   assert.equal(low.enforceHelperGate, 0);
   assert.equal(high.explicitCardLevel, "L2");
   assert.equal(high.lockTopology, true);
@@ -234,7 +234,9 @@ test("4D referenceFidelity slider governs temperature, L1/L2 depth, auto-matchin
       cardStore: store
     });
     assert.ok(ctxCreativeBound.cardKnowledgeBlock.includes("<reference_card_inspiration"));
-    assert.ok(!ctxCreativeBound.cardKnowledgeBlock.includes("drawCrescentSmear("), "Creative mode should NOT force verbatim L2 source cloning");
+    // Explicit @cards always expose L2 source; creative mode adapts it without topology locking
+    assert.ok(ctxCreativeBound.cardKnowledgeBlock.includes("drawCrescentSmear("), "Creative mode must still expose explicit reference source");
+    assert.equal(ctxCreativeBound.matchedCards[0].level, "L2");
 
     const ctxStrictBound = compileGenerationContext({
       prompt: "寒冰月牙斩 @月牙",

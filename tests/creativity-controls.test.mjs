@@ -17,7 +17,7 @@ test("reference strength changes injection behavior without changing independent
   assert.equal(strong.creativity, 80);
   assert.equal(weak.temperature, strong.temperature);
   assert.equal(weak.stage1Temp, strong.stage1Temp);
-  assert.equal(weak.explicitCardLevel, "L1");
+  assert.equal(weak.explicitCardLevel, "L2");
   assert.equal(weak.autoMatchLimit, 0);
   assert.equal(weak.lockTopology, false);
   assert.equal(strong.explicitCardLevel, "L2");

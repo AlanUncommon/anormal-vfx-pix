@@ -7,7 +7,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const { code, kind, sdkCoreDir, customAudio = false, contractCheck = null } = workerData;
+const { code, kind, sdkCoreDir, customAudio = false, contractCheck = null, baselineCode = "" } = workerData;
 
 function rewriteImportsForSandbox(src) {
   const baseUrl = pathToFileURL(sdkCoreDir + path.sep).href;
@@ -156,6 +156,26 @@ async function run() {
     }
     if (activeFrames < 2) {
       throw new Error(`body draw() is visible in only ${activeFrames}/5 sampled frames; ensure animation spans anticipation, peak strike, and dissolve`);
+    }
+    if (contractCheck?.requireVisualDiff && baselineCode) {
+      const baselineUrl = `data:text/javascript;base64,${Buffer.from(rewriteImportsForSandbox(baselineCode), "utf8").toString("base64")}`;
+      const baselineMod = await import(baselineUrl);
+      const baselineAsset = baselineMod.default;
+      if (typeof baselineAsset?.draw !== "function") throw new Error("baseline body must implement draw() for visual diff");
+      let maxDiffRatio = 0;
+      for (let fi = 0; fi < sampleFracs.length; fi++) {
+        surf.clear();
+        baselineAsset.draw(surf, dur * sampleFracs[fi]);
+        const before = surf.level;
+        const after = snapshots[fi];
+        let changed = 0;
+        for (let pi = 0; pi < before.length; pi++) if (before[pi] !== after[pi]) changed++;
+        maxDiffRatio = Math.max(maxDiffRatio, changed / Math.max(1, before.length));
+      }
+      const minDiff = Number(contractCheck.minVisualDiffRatio ?? 0.03);
+      if (maxDiffRatio < minDiff) {
+        throw new Error(`VISUAL_NO_CHANGE: 修改前后最大帧差异仅 ${(maxDiffRatio * 100).toFixed(2)}%，要求至少 ${(minDiff * 100).toFixed(2)}%；请真正改变主体造型、针芒尺寸、运动或层次，而非仅微调已有 glint`);
+      }
     }
     const avgCx = totalPx > 0 ? totalSumX / totalPx : peakCx;
     const avgCy = totalPx > 0 ? totalSumY / totalPx : peakCy;

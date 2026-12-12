@@ -309,6 +309,14 @@ export function extractLineWindow(source, centerLine, radius = 25) {
   return lines.slice(a - 1, b).map((l, idx) => `${a + idx}: ${l}`).join("\n");
 }
 
+export function normalizeCodeForChangeCheck(source) {
+  return String(source || "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "")
+    .replace(/\s+/g, "")
+    .trim();
+}
+
 /**
  * Parse `<<<SEARCH ... === ... >>>` patch blocks from LLM output and apply them to `source`.
  * Supports exact substring match first, then line-trimmed indentation-tolerant match.

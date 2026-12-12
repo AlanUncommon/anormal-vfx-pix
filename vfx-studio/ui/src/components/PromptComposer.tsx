@@ -231,6 +231,9 @@ export const PromptComposer: React.FC = () => {
   const [selectedContextKey, setSelectedContextKey] = useState("");
   const [logs, setLogs] = useState<string[]>([]);
   const [resumeDraft, setResumeDraft] = useState<any | null>(null);
+  const [editDiagnosis, setEditDiagnosis] = useState<any | null>(null);
+  const [editAnswers, setEditAnswers] = useState<Record<string, string | string[]>>({});
+  const [editNote, setEditNote] = useState("");
 
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -475,7 +478,7 @@ export const PromptComposer: React.FC = () => {
     textareaRef.current?.focus({ preventScroll: true });
   };
 
-  const runGeneration = async (opts?: { resumeThinking?: string; resumeCode?: string; retryPartId?: string; skipPartId?: string }) => {
+  const runGeneration = async (opts?: { resumeThinking?: string; resumeCode?: string; retryPartId?: string; skipPartId?: string; editDecision?: any }) => {
     const activeTab = tabs.find(tab => tab.path === activePath);
     if (!activeTab) {
       showToast(t("composer.toastNeedProject"));
@@ -483,7 +486,10 @@ export const PromptComposer: React.FC = () => {
     }
     const isPartAction = Boolean(opts?.retryPartId || opts?.skipPartId);
     const previousSession = isPartAction ? runSessionRef.current : null;
-    if (isPartAction && (!previousSession?.request || !previousSession?.result?.blueprint)) return;
+    if (isPartAction && (!previousSession?.request || !previousSession?.result?.blueprint)) {
+      showToast(t("composer.retryUnavailable"));
+      return;
+    }
     const session = previousSession || { request: null, result: null, progressiveNodeIds: new Set<string>() };
     if (!isPartAction) runSessionRef.current = session;
     const cleanPrompt = String(session.request?.prompt || prompt).trim();
@@ -494,6 +500,7 @@ export const PromptComposer: React.FC = () => {
     setRunning(true);
     setJobId(null);
     setResumeDraft(null);
+    if (!opts?.editDecision) setEditDiagnosis(null);
     if (!isPartAction) setPartStatuses({});
     if (!isPartAction) {
       setContextReports([]);
@@ -548,6 +555,7 @@ export const PromptComposer: React.FC = () => {
         confirmBlueprint: false,
         editAsset: editTarget?.asset || null,
         parentContract: editTarget?.parentContract || null,
+        editDecision: opts?.editDecision || null,
         resumeThinking: opts?.resumeThinking || "",
         resumeCode: opts?.resumeCode || ""
       };
@@ -663,6 +671,19 @@ export const PromptComposer: React.FC = () => {
       );
 
       await partReadyChain;
+      if (res?.needsClarification && res?.editDiagnosis) {
+        const diagnosis = res.editDiagnosis;
+        const defaults: Record<string, string | string[]> = {};
+        for (const question of diagnosis.questions || []) {
+          const recommended = question.options?.find((option: any) => option.recommended) || question.options?.[0];
+          if (recommended) defaults[question.id] = question.multiSelect ? [recommended.id] : recommended.id;
+        }
+        setEditDiagnosis(diagnosis);
+        setEditAnswers(defaults);
+        setEditNote("");
+        setStageText(t("composer.editClarifyReady"));
+        return;
+      }
       if (!res?.ok) {
         if (res?.resumeDraft) setResumeDraft(res.resumeDraft);
         console.warn("[composer] generation failed", res?.error);
@@ -802,6 +823,9 @@ export const PromptComposer: React.FC = () => {
         setStageText(t("composer.stageEditApplied"));
         showToast(t("composer.toastEditApplied"));
       }
+      setEditDiagnosis(null);
+      setEditAnswers({});
+      setEditNote("");
       setEditTarget(null);
     } catch (err: any) {
       if (err?.name === "AbortError") {
@@ -895,6 +919,62 @@ export const PromptComposer: React.FC = () => {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {editDiagnosis && !running && (
+        <div className="v2-trace-drawer" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 650, marginBottom: 4 }}>{t("composer.editClarifyTitle")}</div>
+              <div style={{ fontSize: 11, color: "var(--text-2)", lineHeight: 1.5 }}>{editDiagnosis.summary}</div>
+            </div>
+            <button type="button" className="v2-btn icon sm" onClick={() => setEditDiagnosis(null)} title={t("composer.editClarifyCancel")}><X size={12} /></button>
+          </div>
+          {(editDiagnosis.questions || []).map((question: any) => {
+            const current = editAnswers[question.id];
+            const selected = new Set(Array.isArray(current) ? current : [current]);
+            return (
+              <div key={question.id}>
+                <div style={{ fontSize: 11, color: "var(--text-2)", marginBottom: 5 }}>{question.question}</div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                  {(question.options || []).map((option: any) => (
+                    <button
+                      type="button"
+                      key={option.id}
+                      className={`v2-btn sm ${selected.has(option.id) ? "active" : ""}`}
+                      onClick={() => setEditAnswers(prev => {
+                        if (!question.multiSelect) return { ...prev, [question.id]: option.id };
+                        const old = new Set(Array.isArray(prev[question.id]) ? prev[question.id] as string[] : []);
+                        if (old.has(option.id)) old.delete(option.id); else old.add(option.id);
+                        return { ...prev, [question.id]: [...old] };
+                      })}
+                    >
+                      {option.label}{option.recommended ? ` · ${t("composer.editRecommended")}` : ""}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+          <textarea
+            className="v2-textarea"
+            rows={2}
+            value={editNote}
+            onChange={event => setEditNote(event.target.value)}
+            placeholder={t("composer.editNotePlaceholder")}
+            style={{ fontSize: 11, resize: "vertical" }}
+          />
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+            <button type="button" className="v2-btn sm" onClick={() => setEditDiagnosis(null)}>{t("composer.editClarifyCancel")}</button>
+            <button
+              type="button"
+              className="v2-btn sm active"
+              onClick={() => runGeneration({ editDecision: { diagnosis: editDiagnosis, answers: editAnswers, note: editNote } })}
+            >
+              <CheckCircle2 size={12} /> {t("composer.editClarifyConfirm")}
+            </button>
+          </div>
         </div>
       )}
 
@@ -1099,7 +1179,7 @@ export const PromptComposer: React.FC = () => {
         </div>
 
         {/* One semantic axis: original creation <-> strict reference */}
-        {!editTarget && (
+        {(
           <div
             className={`v2-fidelity-bar tier-${fidelityMeta.tier} ${hasMentionInPrompt ? "has-mention" : ""}`}
             title={`${fidelityMeta.hint} · ${referenceBehavior} · ${t("composer.creativityEffective", { stage1: stage1Temp, stage2: stage2Temp })}`}
@@ -1202,20 +1282,20 @@ export const PromptComposer: React.FC = () => {
                     <button
                       type="button"
                       className="v2-btn sm lime"
-                      style={{ height: 20, padding: 2 }}
+                      style={{ height: 24, padding: "2px 7px", display: "inline-flex", alignItems: "center", gap: 3 }}
                       title={t("composer.retryPartTitle")}
                       onClick={e => { e.stopPropagation(); runGeneration({ retryPartId: p.partId }); }}
                     >
-                      <RotateCcw size={11} />
+                      <RotateCcw size={11} /><span>{t("composer.retryPartBtn")}</span>
                     </button>
                     <button
                       type="button"
                       className="v2-btn sm"
-                      style={{ height: 20, padding: 2 }}
+                      style={{ height: 24, padding: "2px 7px", display: "inline-flex", alignItems: "center", gap: 3 }}
                       title={t("composer.skipPartTitle")}
                       onClick={e => { e.stopPropagation(); runGeneration({ skipPartId: p.partId }); }}
                     >
-                      <X size={11} />
+                      <X size={11} /><span>{t("composer.skipPartBtn")}</span>
                     </button>
                   </span>
                 )}

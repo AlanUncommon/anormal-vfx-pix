@@ -33,6 +33,7 @@ export class PartCodeStreamBudget {
 
 export function buildConcisePartDirective(part, { softChars, hardChars }) {
   return `\nSUB-PART CONCISION & COMMENT CONTRACT (HARD REQUIREMENT):
+- DESIGN IS FINAL: do not rethink the spacetime contract or design alternatives; directly implement the assigned part as code.
 - Implement ONLY [${part.name}] role=${part.role}; never redraw sibling-part responsibilities.
 - Target <= ${softChars} source characters; ${hardChars} characters is a hard ceiling. Do not continue after the module is complete.
 - Prefer ONE clear main draw path and at most 3 small local helpers. Reuse SDK/pixelfx-kit primitives instead of rebuilding generic algorithms.

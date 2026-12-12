@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
   Brush,
@@ -22,6 +22,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { getHostBridge } from "@ui/bridge/index";
 import { useStudioStore } from "@ui/store/studio-store";
+import { clampDockMenuPosition } from "@ui/utils/left-dock-interactions.mjs";
 import type { FsEntry } from "@host/bridge-types";
 
 interface FileCtxMenu {
@@ -82,6 +83,12 @@ export const LeftResourceDock: React.FC = () => {
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<FileCtxMenu | null>(null);
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
+  const dockRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setCtxMenu(null);
+    setNewMenuOpen(false);
+  }, [leftTab, leftDockOpen]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -198,9 +205,10 @@ export const LeftResourceDock: React.FC = () => {
   const handleFileContextMenu = (e: React.MouseEvent, target: FsEntry | null) => {
     e.preventDefault();
     e.stopPropagation();
-    const clampedX = Math.min(e.clientX, window.innerWidth - 210);
-    const clampedY = Math.min(e.clientY, window.innerHeight - 250);
-    setCtxMenu({ x: clampedX, y: clampedY, target });
+    const rect = dockRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const position = clampDockMenuPosition({ clientX: e.clientX, clientY: e.clientY, rect });
+    setCtxMenu({ ...position, target });
   };
 
   const handleRenameEntry = async (entry: FsEntry) => {
@@ -293,7 +301,7 @@ export const LeftResourceDock: React.FC = () => {
   };
 
   return (
-    <aside className={`v2-left ${leftDockOpen ? "open" : "collapsed"}`} aria-hidden={!leftDockOpen}>
+    <aside ref={dockRef} className={`v2-left ${leftDockOpen ? "open" : "collapsed"}`} aria-hidden={!leftDockOpen}>
       {/* 2-Tab Workbench Sidebar: Project Files & V1 Orthogonal Node Library */}
       <div className="v2-dock-tabs two-col">
         <button
@@ -393,6 +401,7 @@ export const LeftResourceDock: React.FC = () => {
             className={`v2-scroll ${dragOverFolder === "__root__" ? "drop-root-active" : ""}`}
             style={{ padding: "4px 0" }}
             onContextMenu={e => handleFileContextMenu(e, null)}
+            onScroll={() => setCtxMenu(null)}
             onDragOver={e => {
               if (e.dataTransfer.types.includes("application/vfx-fs-path")) {
                 e.preventDefault();
@@ -920,7 +929,7 @@ export const LeftResourceDock: React.FC = () => {
       {/* ==================== File Tree Right-Click Context Menu ==================== */}
       {ctxMenu && (
         <div
-          className="v2-ctx-menu"
+          className="v2-ctx-menu v2-left-ctx-menu"
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onPointerDown={e => e.stopPropagation()}
           onClick={e => e.stopPropagation()}

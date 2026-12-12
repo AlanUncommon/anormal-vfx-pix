@@ -31,7 +31,7 @@ export function resolveFidelityProfile(rawFidelity = 70, rawCreativity = null) {
     labelZh,
     temperature: Number((0.15 + (creativity / 100) * 0.7).toFixed(2)),
     stage1Temp: Number((0.15 + (creativity / 100) * 0.5).toFixed(2)),
-    explicitCardLevel: tier === "creative" ? "L1" : "L2",
+    explicitCardLevel: "L2",
     maxSrcChars: tier === "strict" ? 10000 : 8000,
     autoMatchLimit: tier === "creative" ? 0 : 2,
     autoMatchLevel: tier === "strict" ? "L2" : "L1",
@@ -311,13 +311,14 @@ function buildBoundCardInheritanceBlock(fullCard, blueprintPart = null, { maxSrc
 
   if (profile.tier === "creative") {
     const l1Block = formatCardAtLevel(fullCard, "L1");
+    const sourceBlock = formatCardAtLevel(fullCard, "L2", { maxSrcChars: Math.max(maxSrcChars, profile.maxSrcChars) });
     return [
       `<reference_card_inspiration cardId="${fullCard.id}" name="${fullCard.name}" phase="${phaseLabel}" fidelity="${profile.value}% (${profile.labelZh})">`,
       `【自由创造模式（参考相关性 ${profile.value}%）】：`,
-      `1. 参考卡「${fullCard.name}」仅作为气质、节奏与像素工艺的灵感来源，严禁机械照搬其结构。`,
-      `2. 鼓励大胆原创全新的几何剪影、复合层次、动态曲线与粒子编排，同时保持高对比像素审美（暗轮廓 lv=1、清晰热核 lv=6、善用 pixelfx-kit.js 绘元）。`,
+      `1. 参考卡「${fullCard.name}」的完整源码已提供，作为造型、绘元、节奏与像素工艺的直接参考，但不要机械复制整段模块。`,
+      `2. 必须保留参考卡可识别的核心绘制原语与关键比例，再大胆变化构图、动态曲线和粒子编排；严禁退化成通用圆环或简陋星芒。`,
       "",
-      l1Block,
+      sourceBlock || l1Block,
       `</reference_card_inspiration>`
     ].join("\n");
   }
@@ -423,7 +424,7 @@ export function compileGenerationContext({
       cardBlocks.push(inheritanceBlock);
       cardTokens += bt;
       remainingBudget = Math.max(0, remainingBudget - bt);
-      const effectiveLvl = fidelityProfile.tier === "creative" ? "L1" : "L2";
+      const effectiveLvl = "L2";
       matchedCards.push({ id: fullBound.id, name: fullBound.name, level: effectiveLvl, explicit: true, bound: true });
       boundCardMeta = {
         id: fullBound.id,

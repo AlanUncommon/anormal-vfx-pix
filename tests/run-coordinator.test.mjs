@@ -235,3 +235,46 @@ test("single-lane validation exhaustion waits for the user instead of looping", 
   assert.equal(calls, 1);
   assert.equal(results[0].ok, false);
 });
+
+
+test("Kimi CLI stays isolated from Claude direct and paid API fallbacks with serial capacity", () => {
+  const lanes = buildChannelLanes({
+    provider: "cli",
+    cliTool: "kimi",
+    cliModel: "default",
+    partConcurrency: 6,
+    apiKey: "paid-openai",
+    model: "model-a",
+    anthropicApiKey: "paid-anthropic",
+    anthropicModel: "model-b"
+  }, () => ({ kind: "anthropic", anthropicApiKey: "claude-direct", anthropicModel: "claude-direct" }));
+  assert.equal(lanes.length, 1);
+  assert.equal(lanes[0].config.provider, "cli");
+  assert.equal(lanes[0].config.cliTool, "kimi");
+  assert.equal(lanes[0].maxInFlight, 1);
+  assert.equal(lanes[0].config.apiKey, "paid-openai");
+  assert.equal(lanes[0].config.anthropicApiKey, "paid-anthropic");
+});
+
+test("one Kimi lane executes parts strictly one at a time in contract order", async () => {
+  const contract = makeContract();
+  const coordinator = new PartRunCoordinator({
+    runId: "run-kimi-serial",
+    contractHash: contract.contractHash,
+    lanes: makeLanes(1)
+  });
+  let active = 0;
+  let peak = 0;
+  const completed = [];
+  const results = await coordinator.run(contract.parts, async part => {
+    active++;
+    peak = Math.max(peak, active);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    completed.push(part.role);
+    active--;
+    return { ok: true, entry: { id: part.role } };
+  });
+  assert.equal(peak, 1);
+  assert.deepEqual(completed, ["a", "b", "c"]);
+  assert.deepEqual(results.map(result => result.entry.id), ["a", "b", "c"]);
+});

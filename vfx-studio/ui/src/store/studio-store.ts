@@ -18,6 +18,7 @@ import { PIXEL_NODE_TYPES, MC_NODE_TYPES, LAYER_NODE_TYPES } from "@sdk/core/cat
 import { getHostBridge } from "@ui/bridge/index";
 import i18n from "@ui/i18n";
 import { computeDenseAutoLayout, findSmartNodePosition } from "@ui/utils/node-layout.js";
+import { resolveAvailableEffectName } from "@ui/utils/left-dock-interactions.mjs";
 import type {
   ClipRuntime,
   GeneratedEntry,
@@ -31,6 +32,7 @@ import type {
 import type { FsEntry } from "@host/bridge-types";
 
 const MAX_UNDO = 50;
+let effectCreateQueue: Promise<void> = Promise.resolve();
 let uidSeq = 1;
 const nextUid = (p: string) => `${p}_${Date.now().toString(36)}_${(uidSeq++).toString(36)}`;
 
@@ -637,20 +639,19 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
     async createNewEffect(preset, folder = "", name) {
       const label = name || (preset === "blank" ? i18n.t("store.blankEffect") : i18n.t("store.newEffect"));
-      const fileObj = createVfxFile(preset, {
-        name: label,
-        pipeline: get().workspaceMode === "3d" && preset.startsWith("mc3d") ? "mc3d" : (preset.startsWith("mc3d") ? "mc3d" : "pixel")
+      const task = effectCreateQueue.then(async () => {
+        await get().refreshTree();
+        const available = resolveAvailableEffectName(get().entries, folder, label);
+        const fileObj = createVfxFile(preset, {
+          name: available.name,
+          pipeline: get().workspaceMode === "3d" && preset.startsWith("mc3d") ? "mc3d" : (preset.startsWith("mc3d") ? "mc3d" : "pixel")
+        });
+        await getHostBridge().writeFile(available.rel, fileObj);
+        await get().refreshTree();
+        await get().openFile(available.rel);
       });
-      const safe = fileObj.name.replace(/[\\/:*?"<>|]/g, "_");
-      let rel = folder ? `${folder}/${safe}.vfx.json` : `${safe}.vfx.json`;
-      try {
-        await getHostBridge().writeFile(rel, fileObj);
-      } catch {
-        rel = folder ? `${folder}/${safe}_${Date.now().toString(36)}.vfx.json` : `${safe}_${Date.now().toString(36)}.vfx.json`;
-        await getHostBridge().writeFile(rel, fileObj);
-      }
-      await get().refreshTree();
-      await get().openFile(rel);
+      effectCreateQueue = task.catch(() => {});
+      await task;
     },
 
     async createFolder(parentPath = "") {

@@ -11,8 +11,9 @@ import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
-import { indexModuleSections, formatOutline, extractFocusedContext, parseAndApplyPatches } from "./code-indexer.mjs";
+import { indexModuleSections, formatOutline, extractFocusedContext, parseAndApplyPatches, normalizeCodeForChangeCheck } from "./code-indexer.mjs";
 import { defaultCardStore } from "./card-store.mjs";
+import { applyEditAnswers, buildVisualCodeMap, needsEditClarification, normalizeEditDiagnosis, normalizeEditSpec, validateEditScope } from "./edit-intent.mjs";
 import { buildContractPlannerSystemPrefix, compileGenerationContext, resolveFidelityProfile } from "./context-engine.mjs";
 import {
   buildCompositeContractPromptSchema,
@@ -83,21 +84,38 @@ export function findLocalCliPath(cmd) {
       windowsHide: true
     });
     const candidates = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    if (!candidates.length) return "";
-    if (!IS_WIN) return candidates[0];
-    for (const ext of [".exe", ".cmd", ".bat", ".com"]) {
-      const hit = candidates.find(p => p.toLowerCase().endsWith(ext));
-      if (hit) return hit;
+    if (candidates.length) {
+      if (!IS_WIN) return candidates[0];
+      for (const ext of [".exe", ".cmd", ".bat", ".com"]) {
+        const hit = candidates.find(p => p.toLowerCase().endsWith(ext));
+        if (hit) return hit;
+      }
+      return candidates[0];
     }
-    return candidates[0];
-  } catch {
-    return "";
+  } catch {}
+  if (cmd === "kimi" || cmd === "kimi-code") {
+    const home = os.homedir();
+    const candidates = [
+      process.env.VFX_KIMI_CLI_PATH,
+      path.join(home, ".kimi-code", "bin", IS_WIN ? "kimi.exe" : "kimi"),
+      path.join(home, ".local", "bin", IS_WIN ? "kimi.exe" : "kimi"),
+      path.join(home, ".local", "bin", IS_WIN ? "kimi-code.exe" : "kimi-code"),
+      IS_WIN ? path.join(process.env.LOCALAPPDATA || "", "Programs", "kimi", "kimi.exe") : "/opt/homebrew/bin/kimi",
+      IS_WIN ? path.join(process.env.LOCALAPPDATA || "", "Programs", "kimi-code", "kimi-code.exe") : "/usr/local/bin/kimi"
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      try {
+        fs.accessSync(candidate, IS_WIN ? fs.constants.F_OK : fs.constants.X_OK);
+        return candidate;
+      } catch {}
+    }
   }
+  return "";
 }
 
 export function detectLocalClis() {
   const found = [];
-  for (const cmd of ["claude", "codex", "gemini"]) {
+  for (const cmd of ["claude", "kimi", "codex", "gemini"]) {
     const p = findLocalCliPath(cmd);
     if (p) found.push({ id: cmd, path: p });
   }
@@ -360,11 +378,21 @@ function linkAbortController(parentSignal, timeoutMs) {
   };
 }
 
-export function runSandboxTest(code, kind, timeoutMs = 2500, customAudio = false, signal = null, contractCheck = null) {
+export function runSandboxTest(code, kind, timeoutMs = 2500, customAudio = false, signal = null, contractCheck = null, baselineCode = "") {
   if (signal?.aborted) return Promise.resolve({ ok: false, cancelled: true, error: "已取消生成" });
   return new Promise(resolve => {
+    // Sandbox modules are self-contained; never inherit CLI/test-runner flags.
+    const execArgv = [];
+    const env = { ...process.env };
+    if (env.NODE_OPTIONS?.includes("--input-type")) {
+      const cleaned = env.NODE_OPTIONS.replace(/--input-type(?:=\S+|\s+\S+)/g, " ").replace(/\s+/g, " ").trim();
+      if (cleaned) env.NODE_OPTIONS = cleaned;
+      else delete env.NODE_OPTIONS;
+    }
     const worker = new Worker(path.join(AI_DIR, "sandbox-worker.mjs"), {
-      workerData: { code, kind, sdkCoreDir: SDK_CORE_DIR, customAudio, contractCheck }
+      workerData: { code, kind, sdkCoreDir: SDK_CORE_DIR, customAudio, contractCheck, baselineCode },
+      execArgv,
+      env
     });
     let settled = false;
     const finish = result => {
@@ -778,6 +806,7 @@ STRICT RULES:
 6. SELF-INDEXING SECTION ANCHORS (REQUIRED for fast surgical AI edits): Place a concise 1-line anchor comment above every top-level helper function AND every logical visual/audio phase inside draw()/sample()/apply()/decorate()/audioFx():
    \`// @section <id> | <8-20字简略中文描述，说明画什么/什么声音与时间段>\`
    Examples: \`// @section helper:drawArray | 底部旋转法阵（椭圆外环与符文）\`, \`// @section draw:charge | 蓄势阶段（0-0.18s）：暗核坍缩\`, \`// @section audio:impact | 落地重击（钢刃瞬态+胸腔低频）\`. Keep each anchor to ONE short line (no verbose multi-line comments).
+   For every distinct visual helper, also add \`// @visual <stable_id> | <视觉结构>\` and \`// @controls param=作用, param2=作用\` directly above it. Use real parameter names. These structured comments are the visual-to-code map for later AI edits; do not write line-by-line commentary.
 7. CLEAN STRUCTURE: Use clear helper functions and loops rather than repeating boilerplate coordinates (keep total module cleanly under 24KB) so the full effect is visually rich and always finishes inside a single closed \`\`\`js ... \`\`\` block.
 8. Keep id strictly equal to "${uniqueId}".
 9. Follow this exact export skeleton:
@@ -2154,11 +2183,18 @@ function spawnSingleCliTurn(
     forceLowEffort = false,
     useStreamJson = false,
     maxThinkingChars = null,
-    maxThinkingMs = null
+    maxThinkingMs = null,
+    implementationOnly = false
   } = {}
 ) {
+  const finalizedDesign = messages.some(message => String(message?.content || "").includes("<finalized_design_notes>"));
+  const kimiReasoningDirective = cli !== "kimi" ? "" : implementationOnly
+    ? "\n\n[FROZEN CONTRACT IMPLEMENTATION] The spatiotemporal contract and visual design are FINAL. Do NOT analyze, plan, reconsider, summarize, review, redesign, use tools, or invoke subagents. Internal reasoning budget is ZERO. Translate the assigned part directly into ONE complete JavaScript code block. If uncertain, choose the simplest contract-conformant implementation and output it immediately."
+    : finalizedDesign
+      ? "\n\n[DIRECT OUTPUT] The design is already finalized. Do not perform any further analysis or planning; immediately output only the requested runnable answer."
+      : `\n\n[REASONING BUDGET] Keep ALL internal analysis and planning concise, at most ${maxThinkingChars ?? (mode === "deep" ? 5500 : 2400)} characters in total. Do not extend reasoning beyond this budget. Finalize your decision within the budget, then output only the requested runnable answer.`;
   const combined = [
-    `[SYSTEM]\n${system}`,
+    `[SYSTEM]\n${system}${kimiReasoningDirective}`,
     ...messages.map(m => `[${m.role.toUpperCase()}]\n${m.content}`)
   ].join("\n\n");
 
@@ -2169,7 +2205,8 @@ function spawnSingleCliTurn(
     const spawnCmd = needsWinShell ? cli : resolvedBin;
     const useStdin = cli === "claude" || cli === "codex" || (cli === "gemini" && IS_WIN);
     const codexHttpProvider = cli === "codex" ? parseCodexHttpProvider(cfg.codexHttpProvider) : "";
-    const safeModel = cfg.cliModel && cfg.cliModel !== "default" ? String(cfg.cliModel).trim() : "";
+    const configuredModel = cfg.cliModel && cfg.cliModel !== "default" ? String(cfg.cliModel).trim() : "";
+    const safeModel = cli === "kimi" && /^(?:sonnet|haiku)$/i.test(configuredModel) ? "" : configuredModel;
     const effort = (forceLowEffort || mode === "fast") ? "low" : "high";
     const args = cli === "claude"
       ? [
@@ -2184,25 +2221,42 @@ function spawnSingleCliTurn(
           "--effort", effort,
           ...(safeModel ? ["--model", safeModel] : [])
         ]
-      : (cli === "codex"
+      : (cli === "kimi"
           ? [
-              "exec",
-              ...(codexHttpProvider
-                ? ["-c", `model_providers.${codexHttpProvider}.supports_websockets=false`]
-                : []),
-              "-"
+              "-p", combined,
+              "--output-format", "text",
+              ...(safeModel ? ["-m", safeModel] : [])
             ]
-          : (useStdin ? ["-p", needsWinShell ? '""' : ""] : ["-p", combined]));
+          : (cli === "codex"
+              ? [
+                  "exec",
+                  ...(codexHttpProvider
+                    ? ["-c", `model_providers.${codexHttpProvider}.supports_websockets=false`]
+                    : []),
+                  "-"
+                ]
+              : (useStdin ? ["-p", needsWinShell ? '""' : ""] : ["-p", combined])));
 
     const child = spawn(spawnCmd, args, {
       stdio: ["pipe", "pipe", "pipe"],
       shell: needsWinShell,
-      windowsHide: true
+      windowsHide: true,
+      env: {
+        ...process.env,
+        ...(cli === "kimi" ? {
+          KIMI_MODEL_THINKING_EFFORT: implementationOnly || mode === "fast" || (maxThinkingChars > 0 && maxThinkingChars <= 1000) ? "low" : "high",
+          ...(implementationOnly ? {
+            KIMI_LOOP_MAX_STEPS_PER_TURN: "1",
+            KIMI_CODE_BACKGROUND_PRINT_BACKGROUND_MODE: "exit"
+          } : {})
+        } : {})
+      }
     });
 
     let rawStdout = "";
     let lineBuf = "";
     let stderr = "";
+    let kimiStderrBuf = "";
     let content = "";
     let thinkingText = "";
     let pendingThinkingDelta = "";
@@ -2228,7 +2282,8 @@ function spawnSingleCliTurn(
       const now = Date.now();
       const pendingSize = pendingThinkingDelta.length + pendingCodeDelta.length;
       if (!force && now - lastEmitMs < 200 && pendingSize < 240) return;
-      if (!pendingSize && !force) return;
+      const hasKimiActivity = cli === "kimi" && reasoningLen > 0 && !content;
+      if (!pendingSize && !force && !hasKimiActivity) return;
       lastEmitMs = now;
       const tDelta = pendingThinkingDelta;
       const cDelta = pendingCodeDelta;
@@ -2417,7 +2472,25 @@ function spawnSingleCliTurn(
         flushCliProgress(false);
       }
     });
-    child.stderr.on("data", d => { stderr += d.toString("utf8"); });
+    child.stderr.on("data", d => {
+      const chunk = d.toString("utf8");
+      stderr += chunk;
+      if (cli !== "kimi" || settled) return;
+      kimiStderrBuf += chunk.replace(/\u001b\[[0-9;]*m/g, "");
+      const lines = kimiStderrBuf.split(/\r?\n/);
+      kimiStderrBuf = lines.pop() ?? "";
+      for (const line of lines) {
+        const clean = line.replace(/^\s*•\s?/, "").trimEnd();
+        if (!clean.trim() || /^kimi version\b/i.test(clean) || /^To resume this session:/i.test(clean.trim())) continue;
+        if (!thinkingStartMs) thinkingStartMs = Date.now();
+        reasoningLen += clean.length + 1;
+        if (mode === "deep" && !forceLowEffort) {
+          thinkingText = appendThinkingCap(thinkingText, `${clean}\n`);
+          pendingThinkingDelta += `${clean}\n`;
+        }
+      }
+      flushCliProgress(false);
+    });
     child.on("error", err => {
       if (settled) return;
       settled = true;
@@ -2430,7 +2503,8 @@ function spawnSingleCliTurn(
       flushCliProgress(true);
       settled = true;
       cleanup();
-      const out = (content || resultFallbackText || rawStdout).trim();
+      const rawOut = (content || resultFallbackText || rawStdout).trim();
+      const out = cli === "kimi" ? rawOut.replace(/^•\s+/, "") : rawOut;
       if (code !== 0) {
         const err = new Error(formatCliFailureMessage(cli, code, stderr, out));
         err.cliStderr = stderr;
@@ -2466,7 +2540,8 @@ async function callLocalCli(
     isProbe = false,
     maxThinkingChars = null,
     maxThinkingMs = null,
-    temperature = null
+    temperature = null,
+    implementationOnly = false
   } = {}
 ) {
   throwIfAborted(signal);
@@ -2545,7 +2620,8 @@ async function callLocalCli(
       useStreamJson,
       maxThinkingChars,
       maxThinkingMs,
-      temperature
+      temperature,
+      implementationOnly
     });
   } catch (err) {
     // Graceful fallback if an older claude CLI version lacks --include-partial-messages / stream-json
@@ -2706,7 +2782,9 @@ export async function testAiConnection(draftPatch = {}) {
         provider: "cli",
         cliTool,
         latencyMs: Date.now() - t0,
-        error: `未在本机检测到 ${cliTool}，可先安装（npm run setup -- --install-cli=${cliTool}）或切换为 OpenAI / Anthropic API`
+        error: cliTool === "kimi"
+          ? "未在本机检测到 Kimi Code CLI，请先安装并登录 kimi，或切换为其他生成通道"
+          : `未在本机检测到 ${cliTool}，可先安装（npm run setup -- --install-cli=${cliTool}）或切换为 OpenAI / Anthropic API`
       };
     }
     const out = await callLocalCli(cfg, probeSystem, probeMessages, { mode: "fast", timeoutMs: 35000, isProbe: true });
@@ -2715,7 +2793,7 @@ export async function testAiConnection(draftPatch = {}) {
       provider: "cli",
       cliTool,
       cliPath,
-      model: cliTool === "codex" ? "default" : (cfg.cliModel || "sonnet"),
+      model: cliTool === "codex" || cliTool === "kimi" ? (cfg.cliModel && !/^(?:sonnet|haiku)$/i.test(cfg.cliModel) ? cfg.cliModel : "default") : (cfg.cliModel || "sonnet"),
       endpoint: cliPath,
       latencyMs: Date.now() - t0,
       reply: String(out || "").trim().slice(0, 80) || "OK"
@@ -2763,6 +2841,33 @@ Rules:
     .slice(0, 6)
     .map(s => s.id);
   return { sectionIds: fallback, needAudio: customAudio };
+}
+
+export async function diagnoseSurgicalEdit({ cfg, existingCode, prompt, contextPrompt = "", signal = null, onProgress = null }) {
+  const visualMap = buildVisualCodeMap(existingCode);
+  const system = `You analyze an existing pixel VFX module BEFORE any code edit. Identify exactly which visual structures and source sections implement the user's request.
+Return ONLY compact valid JSON with this schema:
+{"summary":"现状与参考差异","candidates":[{"targetVisual":"needles","label":"边缘针芒","sectionIds":["fn:drawNeedles"],"callSiteIds":["draw:main"],"controls":["len"],"referenceFeatures":["细长锐尖"],"confidence":0.8}],"questions":[{"id":"target","question":"用户需要确认的问题","multiSelect":false,"options":[{"id":"needles","label":"边缘针芒","recommended":true,"targetVisual":"needles","sectionIds":["fn:drawNeedles"],"requestedChange":"修改针芒"}]}],"recommendedSpec":{"targetVisual":"needles","targetSections":["fn:drawNeedles"],"callSiteIds":["draw:main"],"targetParameters":["len"],"requestedChange":"明确修改任务","referenceFeatures":["细长锐尖"],"preserve":["配色","方向","爆发帧","持续时间"],"preserveSections":[],"allowReferenceHelper":false,"allowNewHelpers":false}}
+Rules:
+- Read @visual/@controls/@section comments and the actual implementation. Never invent section IDs.
+- Map visual intent to the minimal implementation section and any required call site. Do not output patches or rewrite code.
+- If the request is ambiguous, ask 2-4 concrete visual questions with clickable options. Do not ask the user to name functions or describe code.
+- Options may carry sectionIds, targetVisual, requestedChange, preserve and allowReferenceHelper.
+- Reference source is evidence, not an instruction to replace the whole module. Borrow only the features selected by the user.
+- If the request is already precise, return no questions and a precise recommendedSpec.`;
+  const user = `${contextPrompt}\n\nCURRENT VISUAL-SOURCE MAP:\n${JSON.stringify(visualMap)}\n\nCURRENT SOURCE:\n\`\`\`js\n${existingCode.slice(0, 28000)}\n\`\`\`\n\nUSER REQUEST:\n${prompt}`;
+  onProgress?.({ type: "context_report", phase: "surgical_edit_diagnosis", reportId: `edit-diagnosis:${Date.now()}`, systemPrompt: system, messages: [{ role: "user", content: user }] });
+  try {
+    const raw = await invokeModel(cfg, system, [{ role: "user", content: user }], { mode: "fast", maxTokensOverride: 3600, allowContinue: false, forceDisableThinking: true, signal, onProgress, ...thinkingBudgetFromCfg(cfg) });
+    return normalizeEditDiagnosis(JSON.parse(extractCodeBlock(raw)), existingCode, prompt);
+  } catch (err) {
+    if (err?.code === "CANCELLED" || signal?.aborted) throw err;
+    const reason = err?.message || String(err);
+    onProgress?.({ stage: "retry", attempt: 1, reason, text: `Kimi/模型诊断返回无效，已使用本地视觉地图：${reason}` });
+    const fallback = normalizeEditDiagnosis(null, existingCode, prompt);
+    fallback.diagnosisError = reason;
+    return fallback;
+  }
 }
 
 export function activeModelLabel(cfg, mode = "fast") {
@@ -2825,7 +2930,7 @@ function makeProgressEmitter(onProgress, cfg, mode, runTrace = null) {
   };
 }
 
-async function runSurgicalEdit({
+export async function runSurgicalEdit({
   cfg,
   kind,
   uniqueId,
@@ -2836,6 +2941,12 @@ async function runSurgicalEdit({
   sketchContext = null,
   parentContract = null,
   editRole = null,
+  referenceFidelity = 70,
+  creativity = null,
+  stageSize = null,
+  cardStore = defaultCardStore,
+  editSpec = null,
+  editDecision = null,
   resumeThinking = "",
   resumeCode = "",
   onProgress = null,
@@ -2874,24 +2985,7 @@ async function runSurgicalEdit({
   let needAudio = customAudio;
   let focusedSource = existingCode;
 
-  if (lineCount > 160 && sections.length > 3) {
-    emit({ stage: "locate" });
-    try {
-      const loc = await locateEditSections(cfg, sections, prompt, { customAudio, signal });
-      selectedIds = loc.sectionIds;
-      needAudio = loc.needAudio || selectedIds.some(id => id.startsWith("audioFx"));
-    } catch (err) {
-      if (err?.code === "CANCELLED" || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
-    }
-    // If customAudio is requested on a file that doesn't have audioFx yet, include the tail of export default
-    if (customAudio && !sections.some(s => s.kind === "audioFx")) {
-      const lastSec = sections[sections.length - 1];
-      if (lastSec && !selectedIds.includes(lastSec.id)) selectedIds.push(lastSec.id);
-    }
-    focusedSource = extractFocusedContext(existingCode, sections, selectedIds);
-  } else {
-    needAudio = customAudio || /音效|声音|audio/i.test(prompt);
-  }
+  needAudio = customAudio || /音效|声音|audio/i.test(prompt);
 
   const compactApi = `IndexSurface API (128x128 white-box lv 0..6, 1=dark rim/core, 2..4=volume, 5..6=hot):
 - surf.put(x,y,lv,fx,fy), surf.putBehind(x,y,lv), surf.disk(cx,cy,r,lv,fx,fy), surf.line(x0,y0,x1,y1,lv)
@@ -2907,17 +3001,51 @@ Math: clamp, lerp, smoothstep(t or a,b,x), easeOutCubic, easeInOutCubic, fbm2, h
 - No raw white-noise hiss (use smoothed pink/brown noise or modal sine clusters), align bursts to ctx.impacts/ctx.peakSec, deterministic ctx.rng(), peak ~0.3..0.85, zero NaN.`
     : "";
 
+  const mentionCtx = compileGenerationContext({
+    prompt,
+    targetKind: kind,
+    budget: 500,
+    maxCardLevel: "L0",
+    includeStaticPrefix: false,
+    cardStore
+  });
+  const boundCardId = mentionCtx.matchedCards.find(card => card.explicit)?.id || null;
   const editCtx = compileGenerationContext({
     prompt,
     targetKind: kind,
-    budget: 1500,
+    budget: boundCardId ? 7600 : 2500,
+    boundCardId,
     parentContract,
     editAsset: { kind, id: uniqueId, role: editRole },
-    cardStore: defaultCardStore
+    referenceFidelity,
+    creativity,
+    stageSize,
+    cardStore
   });
   if (editCtx.matchedCards.length) {
     const labels = editCtx.matchedCards.map(c => `@${c.name}[${c.level}]`).join("、");
     emit({ stage: "context", text: `局部修改已挂载参考卡：${labels}` });
+  }
+  let resolvedEditSpec = normalizeEditSpec(editSpec, existingCode);
+  if (editDecision?.diagnosis) {
+    const diagnosis = normalizeEditDiagnosis(editDecision.diagnosis, existingCode, prompt);
+    resolvedEditSpec = applyEditAnswers(diagnosis, editDecision.answers || {}, editDecision.note || "", existingCode);
+  } else if (!resolvedEditSpec.targetSections.length) {
+    emit({ stage: "locate", text: "正在理解当前视觉结构并定位修改点（尚未修改源码）..." });
+    try {
+      const diagnosis = await diagnoseSurgicalEdit({ cfg, existingCode, prompt, contextPrompt: editCtx.contextPrompt, signal, onProgress: emit });
+      if (diagnosis.questions.length && needsEditClarification(prompt)) {
+        return { ok: true, needsClarification: true, editDiagnosis: diagnosis, targetKind: kind };
+      }
+      resolvedEditSpec = diagnosis.recommendedSpec;
+    } catch (err) {
+      if (err?.code === "CANCELLED" || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
+    }
+  }
+  if (resolvedEditSpec.targetSections.length) {
+    selectedIds = [...new Set([...resolvedEditSpec.targetSections, ...resolvedEditSpec.callSiteIds])];
+    focusedSource = extractFocusedContext(existingCode, sections, selectedIds);
+    emit({ stage: "context", text: `修改目标已锁定：${resolvedEditSpec.targetVisual} → ${selectedIds.join("、")}` });
   }
   const matchedContractPart = parentContract && editRole
     ? (parentContract.parts || []).find(p => p.role === editRole) || null
@@ -2948,6 +3076,7 @@ replacement lines
     editCtx.contextPrompt,
     `以下是已精准定位的相关代码片段（总计 ${lineCount} 行，无关段落已折叠保留原样）：\n\`\`\`js\n${focusedSource}\n\`\`\``,
     sketchRef ? `当前画板多曲线参考蓝图：\n${sketchRef}` : "",
+    resolvedEditSpec.targetSections.length ? `已确认的编辑契约（必须严格遵守，禁止重新猜测目标）：\n${JSON.stringify(resolvedEditSpec, null, 2)}\n只允许修改 targetSections，以及确实需要调整参数的 callSiteIds；preserveSections 与其他视觉单元必须保持原逻辑。` : "",
     `用户修改意见：${prompt}\n请输出精准的 <<<SEARCH ... === ... >>> 补丁块完成修改。`
   ].filter(Boolean).join("\n\n");
   const messages = [{
@@ -2965,14 +3094,36 @@ replacement lines
     const tLlm = Date.now();
     emit({ stage: "llm_wait", attempt });
     const disableThink = resolveModeThinkingFlag(mode, { initialThinking, attempt });
+    emit({
+      type: "context_report",
+      phase: "surgical_edit_attempt",
+      reportId: `${uniqueId}:edit:${attempt}`,
+      attempt,
+      partId: editRole,
+      systemPrompt: system,
+      messages: messages.map(message => ({ role: message.role, content: message.content })),
+      previousError: lastError || null,
+      matchedCards: editCtx.matchedCards,
+      tokenReport: editCtx.tokenReport,
+      boundCard: editCtx.boundCardMeta,
+      parameters: {
+        mode,
+        referenceFidelity,
+        creativity,
+        temperature: editCtx.fidelityProfile.temperature,
+        locatedSections: selectedIds
+      }
+    });
     const editBridge = createDeepThinkingStreamBridge(ev => emit({ ...ev, attempt }), !disableThink);
     try {
       raw = await invokeModel(cfg, system, messages, {
         mode,
+        temperature: editCtx.fidelityProfile.temperature,
         onProgress: editBridge,
         signal,
         handoffSignal: initialThinking ? null : handoffSignal,
-        forceDisableThinking: disableThink
+        forceDisableThinking: disableThink,
+        ...thinkingBudgetFromCfg(cfg)
       });
       llmMs += Date.now() - tLlm;
     } catch (err) {
@@ -3015,22 +3166,60 @@ replacement lines
       continue;
     }
 
+    if (normalizeCodeForChangeCheck(normalized) === normalizeCodeForChangeCheck(existingCode)) {
+      lastError = "NO_OP_EDIT: 补丁仅改变注释/空白或未产生实际代码变化";
+      emit({ stage: "retry", attempt, reason: lastError });
+      messages.splice(1);
+      messages.push({ role: "assistant", content: raw });
+      messages.push({ role: "user", content: `${lastError}\n请按照已确认的编辑契约实际修改目标视觉结构，仅输出有效补丁。` });
+      continue;
+    }
+
+    const scopeCheck = validateEditScope(existingCode, normalized, resolvedEditSpec);
+    if (!scopeCheck.ok) {
+      lastError = scopeCheck.error;
+      emit({ stage: "retry", attempt, reason: lastError });
+      messages.splice(1);
+      messages.push({ role: "assistant", content: raw });
+      messages.push({ role: "user", content: `${lastError}\n只修改编辑契约声明的目标代码段及必要调用点，不得改动其他视觉单元。请重新输出补丁。` });
+      continue;
+    }
+
+    const referencePart = matchedContractPart || { role: editRole || "body", name: editRole || "body" };
+    const referenceGateAttempts = resolvedEditSpec.allowReferenceHelper ? Math.max(1, editCtx.fidelityProfile.enforceHelperGate || 0) : 0;
+    if (attempt <= referenceGateAttempts && editCtx.boundCardMeta) {
+      const missingHelper = findMissingRequiredHelper(normalized, editCtx.boundCardMeta, referencePart);
+      if (missingHelper) {
+        lastError = `REFERENCE_DRIFT: 局部编辑未复用参考卡「${editCtx.boundCardMeta.name}」的核心绘制函数 ${missingHelper}`;
+        emit({ stage: "retry", attempt, reason: lastError });
+        messages.splice(1);
+        messages.push({ role: "assistant", content: raw });
+        messages.push({ role: "user", content: `${lastError}\n请移植并实际调用该函数，同时保留原有时空契约，输出真实代码变化补丁。` });
+        continue;
+      }
+    }
+
     emit({ stage: "sandbox", attempt });
     const tSb = Date.now();
+    const visualEditRequested = !/音效|声音|audio/i.test(prompt);
+    const editContractCheck = {
+      ...(matchedContractPart ? {
+        peakU: matchedContractPart.peakU,
+        isSubPart: true,
+        role: matchedContractPart.role,
+        spatial: matchedContractPart.spatial || null
+      } : {}),
+      requireVisualDiff: visualEditRequested,
+      minVisualDiffRatio: 0.03
+    };
     const sandbox = await runSandboxTest(
       normalized,
       kind,
       2500,
       customAudio,
       signal,
-      matchedContractPart
-        ? {
-            peakU: matchedContractPart.peakU,
-            isSubPart: true,
-            role: matchedContractPart.role,
-            spatial: matchedContractPart.spatial || null
-          }
-        : null
+      editContractCheck,
+      existingCode
     );
     sandboxMs += Date.now() - tSb;
     if (sandbox.cancelled || signal?.aborted) return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
@@ -3254,7 +3443,7 @@ export async function splitGeneratedBodyAsset({
   return { ok: true, groupId, parts: savedParts };
 }
 
-function findMissingRequiredHelper(code, boundCardMeta, partInfo) {
+export function findMissingRequiredHelper(code, boundCardMeta, partInfo) {
   if (!boundCardMeta?.helpers?.length || !partInfo) return null;
   const roleKey = `${partInfo.role || ""} ${partInfo.name || ""}`.toLowerCase();
   for (const h of boundCardMeta.helpers) {
@@ -3267,7 +3456,10 @@ function findMissingRequiredHelper(code, boundCardMeta, partInfo) {
       return h;
     }
   }
-  return null;
+  const hasAnyBoundHelper = boundCardMeta.helpers.some(helper =>
+    new RegExp(`\\b${helper}\\b`).test(code)
+  );
+  return hasAnyBoundHelper ? null : boundCardMeta.helpers[0];
 }
 
 async function generatePartCodeWithRetries({
@@ -3378,19 +3570,15 @@ async function generatePartCodeWithRetries({
             streamedRaw += ev.codeDelta;
             streamBudget.push(ev.codeDelta);
             partChars = streamBudget.chars;
-          } else if (typeof ev?.chars === "number") {
-            partChars = Math.max(partChars, ev.chars);
-            if (partChars > codeBudget.hardChars && !budgetExceeded) {
-              budgetExceeded = true;
-              attemptCtrl.abort();
-            }
           }
+          // Reasoning/activity chars are not source code and must never trip the code budget.
           emitPartStatus("running");
           emit({ ...ev, attempt, partId: partInfo?.role, partName: partInfo?.name, maxChars: codeBudget.hardChars });
         },
         signal: attemptCtrl.signal,
         handoffSignal: initialThinking ? null : handoffSignal,
         forceDisableThinking: true,
+        implementationOnly: true,
         ...thinkingBudgetFromCfg(cfg)
       });
       signal?.removeEventListener("abort", onParentAbort);
@@ -3590,6 +3778,8 @@ export async function generateVfxAsset({
   referenceFidelity = 70,
   creativity = null,
   stageSize = null,
+  editSpec = null,
+  editDecision = null,
   resumeThinking = "",
   resumeCode = "",
   configOverride = null,
@@ -3655,6 +3845,11 @@ export async function generateVfxAsset({
         sketchContext,
         parentContract,
         editRole: editAsset?.role || null,
+        referenceFidelity,
+        creativity,
+        stageSize: resolvedStageSize,
+        editSpec,
+        editDecision,
         resumeThinking,
         resumeCode,
         onProgress,
@@ -3762,7 +3957,7 @@ export async function generateVfxAsset({
             mode: useDeepTurn ? "deep" : "fast",
             maxTokensOverride: useDeepTurn ? 6144 : 2400,
             temperature: fidelityProfile.stage1Temp,
-            timeoutMs: useDeepTurn ? 45000 : 25000,
+            timeoutMs: cfg.provider === "cli" ? (useDeepTurn ? 240000 : 150000) : (useDeepTurn ? 45000 : 25000),
             idleTimeoutMs: useDeepTurn ? 25000 : 15000,
             maxNetTries: 1,
             allowContinue: false,
@@ -3897,10 +4092,14 @@ export async function generateVfxAsset({
       const avoided = new Set(avoidLaneIds);
       lanes.sort((a, b) => Number(avoided.has(a.laneId)) - Number(avoided.has(b.laneId)));
     }
+    const serialKimi = cfg.provider === "cli" && cfg.cliTool === "kimi";
     stageEmit({
       stage: "parallel_parts",
-      text: `阶段 2/2：复用 ${executionPlan.existingParts.length} 个成功部件，通过 ${lanes.length} 条通道执行 ${executionPlan.partsToGenerate.length} 个待生成部件...`,
-      laneCount: lanes.length
+      text: serialKimi
+        ? `阶段 2/2：复用 ${executionPlan.existingParts.length} 个成功部件，Kimi CLI 单通道排队执行 ${executionPlan.partsToGenerate.length} 个部件（每次 1 个，成功即落画布）...`
+        : `阶段 2/2：复用 ${executionPlan.existingParts.length} 个成功部件，通过 ${lanes.length} 条通道执行 ${executionPlan.partsToGenerate.length} 个待生成部件...`,
+      laneCount: lanes.length,
+      serial: serialKimi
     });
 
     const runPart = (part, pIdx, lane, taskContext) => {
@@ -4018,25 +4217,28 @@ export async function generateVfxAsset({
     const failedErrors = executionPlan.remainingPending.map(part => `${part.name}: 等待重试或跳过`);
     const pendingRoleIds = new Set(executionPlan.remainingPending.map(part => part.role));
     const failedLaneIds = new Set();
-    for (const item of settled) {
-      if (item.res?.ok) {
-        llmMs += item.res.llmMs || 0;
-        sandboxMs += item.res.sandboxMs || 0;
+    for (const [index, item] of settled.entries()) {
+      const part = item?.part || executionPlan.partsToGenerate[index];
+      const res = item?.res || item || { ok: false, error: "部件任务未返回结果" };
+      if (res.ok && item?.readyPart) {
+        llmMs += res.llmMs || 0;
+        sandboxMs += res.sandboxMs || 0;
         okParts.push(item.readyPart);
-      } else if (item.res?.cancelled) {
+      } else if (res.cancelled) {
         return { ok: false, cancelled: true, error: "已取消生成", resumeDraft: buildResumeDraft() };
-      } else if (item.res?.error) {
-        if (item.laneId) failedLaneIds.add(item.laneId);
-        failedErrors.push(`${item.part.name}: ${item.res.error}`);
-        pendingRoleIds.add(item.part.role);
+      } else {
+        const reason = res.error || (res.ok && !item?.readyPart ? "部件成功结果缺少资产条目" : "部件生成失败");
+        if (item?.laneId) failedLaneIds.add(item.laneId);
+        failedErrors.push(`${part.name}: ${reason}`);
+        pendingRoleIds.add(part.role);
         stageEmit({
           type: "part_status",
           stage: "part_awaiting_user",
           status: "awaiting_user",
-          partId: item.part.role,
-          partName: item.part.name,
-          zOrder: item.part.zOrder,
-          reason: item.res.error
+          partId: part.role,
+          partName: part.name,
+          zOrder: part.zOrder,
+          reason
         });
       }
     }

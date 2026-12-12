@@ -82,8 +82,9 @@ function laneFingerprint(provider, cfg) {
 export function buildChannelLanes(cfg, resolveClaudeDirect = null) {
   const candidates = [];
   const primaryProvider = ["cli", "openai", "anthropic"].includes(cfg?.provider) ? cfg.provider : "cli";
+  const isolatedKimi = primaryProvider === "cli" && cfg?.cliTool === "kimi";
   let primary = { ...cfg, provider: primaryProvider };
-  if (primaryProvider === "cli" && typeof resolveClaudeDirect === "function") {
+  if (!isolatedKimi && primaryProvider === "cli" && typeof resolveClaudeDirect === "function") {
     const direct = resolveClaudeDirect(cfg, "fast");
     if (direct?.kind === "anthropic" || direct?.kind === "openai") {
       primary = { ...cfg, ...direct, provider: direct.kind };
@@ -91,10 +92,10 @@ export function buildChannelLanes(cfg, resolveClaudeDirect = null) {
   }
   candidates.push({ provider: primaryProvider, config: primary, label: primary.label || "primary" });
 
-  if (primaryProvider !== "openai" && String(cfg?.apiKey || "").trim()) {
+  if (!isolatedKimi && primaryProvider !== "openai" && String(cfg?.apiKey || "").trim()) {
     candidates.push({ provider: "openai", config: { ...cfg, provider: "openai" }, label: cfg.model || "openai" });
   }
-  if (primaryProvider !== "anthropic" && String(cfg?.anthropicApiKey || "").trim()) {
+  if (!isolatedKimi && primaryProvider !== "anthropic" && String(cfg?.anthropicApiKey || "").trim()) {
     candidates.push({ provider: "anthropic", config: { ...cfg, provider: "anthropic" }, label: cfg.anthropicModel || "anthropic" });
   }
   if (primaryProvider !== "cli" && cfg?.cliTool) {
@@ -108,7 +109,7 @@ export function buildChannelLanes(cfg, resolveClaudeDirect = null) {
     candidates.push({ provider: "cli", config: cliCfg, label });
   }
 
-  const perLane = Math.max(1, Math.min(8, Math.round(Number(cfg?.partConcurrency) || 1)));
+  const perLane = isolatedKimi ? 1 : Math.max(1, Math.min(8, Math.round(Number(cfg?.partConcurrency) || 1)));
   const seen = new Set();
   const lanes = [];
   for (const candidate of candidates) {

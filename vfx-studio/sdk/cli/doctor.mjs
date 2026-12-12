@@ -38,9 +38,24 @@ export function findCommandPath(cmd) {
       if (hit) return hit;
     }
     return lines[0];
-  } catch {
-    return "";
+  } catch {}
+  if (cmd === "kimi" || cmd === "kimi-code") {
+    const candidates = [
+      process.env.VFX_KIMI_CLI_PATH,
+      path.join(os.homedir(), ".kimi-code", "bin", IS_WIN ? "kimi.exe" : "kimi"),
+      path.join(os.homedir(), ".local", "bin", IS_WIN ? "kimi.exe" : "kimi"),
+      path.join(os.homedir(), ".local", "bin", IS_WIN ? "kimi-code.exe" : "kimi-code"),
+      IS_WIN ? path.join(process.env.LOCALAPPDATA || "", "Programs", "kimi", "kimi.exe") : "/opt/homebrew/bin/kimi",
+      IS_WIN ? path.join(process.env.LOCALAPPDATA || "", "Programs", "kimi-code", "kimi-code.exe") : "/usr/local/bin/kimi"
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      try {
+        fs.accessSync(candidate, IS_WIN ? fs.constants.F_OK : fs.constants.X_OK);
+        return candidate;
+      } catch {}
+    }
   }
+  return "";
 }
 
 export function findFfmpegExecutable() {
@@ -363,7 +378,7 @@ export async function runDoctor(argv = []) {
     }
   }
 
-  const foundClis = ["claude", "codex", "gemini"]
+  const foundClis = ["claude", "kimi", "codex", "gemini"]
     .map(id => ({ id, path: findCommandPath(id) }))
     .filter(x => Boolean(x.path));
 

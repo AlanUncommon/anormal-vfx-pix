@@ -35,6 +35,7 @@ const ANTHROPIC_PRESETS = [
 
 const CLI_CANDIDATES = [
   { id: "claude", name: "Claude Code", cmd: "claude" },
+  { id: "kimi", name: "Kimi Code CLI", cmd: "kimi" },
   { id: "codex", name: "Codex CLI", cmd: "codex" },
   { id: "gemini", name: "Gemini CLI", cmd: "gemini" }
 ];
@@ -376,6 +377,7 @@ export const SettingsView: React.FC = () => {
                         className={`v2-cli-card ${selected ? "active" : ""} ${hit ? "detected" : "missing"}`}
                         onClick={() => {
                           setCliTool(cand.id);
+                          setCliModel(cand.id === "kimi" ? "default" : "sonnet");
                           setProbeResult(null);
                         }}
                       >
@@ -414,9 +416,9 @@ export const SettingsView: React.FC = () => {
                 <div className="v2-grid-2">
                   <div className="v2-field">
                     <label>{t("settings.cliModelLabel")}</label>
-                    <select className="v2-select" style={{ height: 32 }} value={cliModel} onChange={e => setCliModel(e.target.value)}>
-                      <option value="sonnet">{t("settings.cliModelSonnet")}</option>
-                      <option value="haiku">{t("settings.cliModelHaiku")}</option>
+                    <select className="v2-select" style={{ height: 32 }} value={cliTool === "kimi" ? "default" : cliModel} onChange={e => setCliModel(e.target.value)}>
+                      {cliTool !== "kimi" && <option value="sonnet">{t("settings.cliModelSonnet")}</option>}
+                      {cliTool !== "kimi" && <option value="haiku">{t("settings.cliModelHaiku")}</option>}
                       <option value="default">{t("settings.cliModelDefault")}</option>
                     </select>
                   </div>
