@@ -302,6 +302,7 @@ test("buildVoxelSolidFromFrame generates watertight sculpted 3D solids with clos
   const clipProj = compileVfxFile(slashTpl, reg);
   const clipRes = renderClip(clipProj, reg);
   const sceneSq = compileMc3dScene(slashTpl, reg, clipRes);
+  assert.equal(sceneSq.layers[0].mcShader.params.extrudeDepth, 0.04);
   const midF = Math.floor(clipRes.frames.length * 0.45);
   const fr = clipRes.frames[midF];
   const merged = new Uint8Array(clipRes.width * clipRes.height * 4);
@@ -323,10 +324,14 @@ test("buildVoxelSolidFromFrame generates watertight sculpted 3D solids with clos
   assert.ok(solidSq.vertexCount > 50 && solidSq.vertexCount < 65535);
   assert.ok(solidSq.sideWallQuads > 20, `Expected closed perimeter side walls, got ${solidSq.sideWallQuads}`);
   assert.equal(solidSq.extras[1], 5);
+  for (let i = 0; i < solidSq.normals.length; i += 3) {
+    const nl = Math.hypot(solidSq.normals[i], solidSq.normals[i + 1], solidSq.normals[i + 2]);
+    assert.ok(Number.isFinite(nl) && Math.abs(nl - 1) < 1e-3, `Expected finite unit normal, got ${nl}`);
+  }
   const bSq = measureMeshBounds(solidSq);
   assert.ok(bSq.depth > 0.05, `Expected genuine 3D Z depth > 0.05, got ${bSq.depth}`);
 
-  // Non-square 128x384 pillar solid
+  // Non-square 128x384 pillar solid + thickness comparison (0.04 vs 0.18)
   const W = 128, H = 384;
   const tallRgba = new Uint8Array(W * H * 4);
   for (let y = 24; y < 360; y++) {
@@ -347,6 +352,23 @@ test("buildVoxelSolidFromFrame generates watertight sculpted 3D solids with clos
   assert.ok(solidTall.sideWallQuads > 40);
   const bTall = measureMeshBounds(solidTall);
   assert.ok(bTall.height > bTall.width * 2.0, `Expected tall 3D solid ratio h > 2w, got ${bTall.width}x${bTall.height}`);
+
+  const thinLayer = {
+    ...sceneTall.layers[0],
+    meshMode: "relief3d",
+    mcShader: { ...sceneTall.layers[0].mcShader, params: { ...sceneTall.layers[0].mcShader.params, extrudeDepth: 0.04 } }
+  };
+  const thickLayer = {
+    ...sceneTall.layers[0],
+    meshMode: "relief3d",
+    mcShader: { ...sceneTall.layers[0].mcShader, params: { ...sceneTall.layers[0].mcShader.params, extrudeDepth: 0.18 } }
+  };
+  const thinSolid = buildVoxelSolidFromFrame(tallRgba, W, H, thinLayer, sceneTall);
+  const thickSolid = buildVoxelSolidFromFrame(tallRgba, W, H, thickLayer, sceneTall);
+  const thinBounds = measureMeshBounds(thinSolid);
+  const thickBounds = measureMeshBounds(thickSolid);
+  assert.ok(thinSolid.sideWallQuads > 20 && thickSolid.sideWallQuads > 20);
+  assert.ok(thinBounds.depth < thickBounds.depth * 0.35, `Expected 0.04 extrude depth (${thinBounds.depth}) < 0.35x 0.18 depth (${thickBounds.depth})`);
 });
 
 test("buildVolumetric3dMesh produces closed 360-degree 3D geometry across all volumetric modes", () => {
