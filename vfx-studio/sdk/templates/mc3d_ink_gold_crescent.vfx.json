@@ -49,6 +49,7 @@
           "params": {
             "meshMode": "ribbon3d",
             "scaleBlocks": 3.8,
+            "extrudeDepth": 0.035,
             "tiltPitch": -10,
             "tiltRoll": -16,
             "elevation": 1.2,

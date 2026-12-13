@@ -185,7 +185,7 @@ export function generateEntityVertex(ns, slug, scene) {
   const tiltRollRad = ((params.tiltRoll || 0) * Math.PI) / 180;
   const elevation = params.elevation ?? 1.0;
   const curvature = params.curvature ?? 0.55;
-  const extrudeDepth = params.extrudeDepth ?? 0.18;
+  const extrudeDepth = params.extrudeDepth ?? 0.05;
   const rawAx = Number(scene?.stage?.aspectX ?? 1.0);
   const rawAy = Number(scene?.stage?.aspectY ?? 1.0);
   const aspectX = Math.max(0.45, Math.min(2.2, Number.isFinite(rawAx) ? rawAx : 1.0));
@@ -356,7 +356,7 @@ void main() {
   } else if (!isVolumetric && kind < 0.5) {
     // Kind 0: Watertight closed curved lenticular shell (Front slot=+1, Back slot=-1 + skirts)
     float sideSign = clamp(slot, -1.0, 1.0);
-    float bevel = 0.28 + 0.72 * sin(s * VFX_PI) * sin(w * VFX_PI);
+    float bevel = 0.08 + 0.92 * sin(s * VFX_PI) * sin(w * VFX_PI);
     float offsetN = sideSign * scale * ${fmtF(extrudeDepth)} * 0.5 * bevel;
     float nx = s * 2.0 - 1.0;
     float ny = 1.0 - 2.0 * w;
@@ -451,7 +451,7 @@ export function generateEntityFragment(ns, slug, scene) {
   const noiseSpeed = params.noiseSpeed ?? 1.4;
   const flowStrength = params.flowStrength ?? 0.35;
   const dissolveSharp = params.dissolveSharp ?? 0.65;
-  const extrudeDepth = params.extrudeDepth ?? 0.18;
+  const extrudeDepth = params.extrudeDepth ?? 0.05;
   const frameCount = Math.max(1, scene.frameCount || 20);
   const paletteRampCode = buildPaletteRampGlsl(scene.palette);
 

@@ -456,9 +456,14 @@ export function buildVoxelSolidFromFrame(rgba, width, height, layer, scene) {
   const scale = params.scaleBlocks || 3.4;
   const anchorType = scene?.anchorType || "weapon";
   const mode = layer?.meshMode || "ribbon3d";
-  const extrude = clamp(params.extrudeDepth ?? 0.18, 0.02, 0.45);
+  const extrude = clamp(params.extrudeDepth ?? 0.05, 0.005, 0.30);
   const baseHalfThick = scale * extrude * 0.5;
   const normCap = clamp(maxDist, 2, 12);
+  const isRelief = mode === "relief3d";
+  const edgeFloor = isRelief ? 0.16 : 0.07;
+  const coreBase = isRelief ? 0.18 : 0.09;
+  const bevelExp = isRelief ? 0.65 : 0.85;
+  const minEdgeHalf = Math.min(baseHalfThick * 0.45, Math.max(0.001, edgeFloor * baseHalfThick));
 
   const thickCell = new Float32Array(gw * gh);
   const dNormCell = new Float32Array(gw * gh);
@@ -466,7 +471,7 @@ export function buildVoxelSolidFromFrame(rgba, width, height, layer, scene) {
     if (!occ[i]) continue;
     const dNorm = clamp(dist[i] / normCap, 0.0, 1.0);
     dNormCell[i] = dNorm;
-    thickCell[i] = baseHalfThick * (0.28 + 0.72 * Math.sqrt(dNorm) * (0.72 + 0.28 * lum[i]));
+    thickCell[i] = baseHalfThick * (coreBase + (1.0 - coreBase) * Math.pow(dNorm, bevelExp) * (0.68 + 0.32 * lum[i]));
   }
 
   const vw = gw + 1;
@@ -502,7 +507,7 @@ export function buildVoxelSolidFromFrame(rgba, width, height, layer, scene) {
       if (occAdj === 0) continue;
 
       const isInterior = occAdj === 4;
-      const cThick = isInterior ? tSum / 4 : 0.26 * baseHalfThick;
+      const cThick = isInterior ? tSum / 4 : minEdgeHalf;
       const bevelNorm = isInterior ? dSum / 4 : 0.08;
       const u = vx / gw;
       const vi = vy * vw + vx;
@@ -861,7 +866,7 @@ export function buildVolumetric3dMesh(layer, scene) {
 
 function buildClosedLenticularFallbackMesh(acc, scale, params, anchorType, mode, stage = null) {
   const segsU = 16, segsV = 16;
-  const extrude = clamp(params.extrudeDepth ?? 0.18, 0.02, 0.45);
+  const extrude = clamp(params.extrudeDepth ?? 0.05, 0.005, 0.30);
   const halfThick = scale * extrude * 0.5;
   const vw = segsU + 1, vh = segsV + 1;
   const frontVids = new Int32Array(vw * vh);
@@ -872,7 +877,7 @@ function buildClosedLenticularFallbackMesh(acc, scale, params, anchorType, mode,
     const sv = Math.sin(v * Math.PI);
     for (let c = 0; c <= segsU; c++) {
       const u = c / segsU;
-      const bevel = 0.28 + 0.72 * Math.sin(u * Math.PI) * sv;
+      const bevel = 0.08 + 0.92 * Math.sin(u * Math.PI) * sv;
       const off = halfThick * bevel;
       const vi = r * vw + c;
       const evF = evalSculptedSurface(u, v, off, scale, params, anchorType, mode, stage);

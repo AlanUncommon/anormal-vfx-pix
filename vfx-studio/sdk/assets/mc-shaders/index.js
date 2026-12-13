@@ -24,7 +24,7 @@ function shared3dParams(overrides = {}) {
     },
     scaleBlocks: { type: "range", label: "世界尺度(格)", value: overrides.scaleBlocks ?? 3.2, min: 0.5, max: 12.0, step: 0.1 },
     curvature: { type: "range", label: "3D 弯曲包络", value: overrides.curvature ?? 0.55, min: 0.0, max: 1.2, step: 0.05 },
-    extrudeDepth: { type: "range", label: "3D 立体厚度", value: overrides.extrudeDepth ?? 0.18, min: 0.02, max: 0.45, step: 0.02 },
+    extrudeDepth: { type: "range", label: "3D 立体厚度", value: overrides.extrudeDepth ?? 0.05, min: 0.005, max: 0.25, step: 0.005 },
     contactRim: { type: "range", label: "深度接触光边", value: overrides.contactRim ?? 0.65, min: 0.0, max: 1.5, step: 0.05 },
     flowStrength: { type: "range", label: "双相流动强度", value: overrides.flowStrength ?? 0.35, min: 0.0, max: 1.0, step: 0.05 },
     tiltPitch: { type: "range", label: "俯仰倾角(°)", value: overrides.tiltPitch ?? 0, min: -90, max: 90, step: 1 },
@@ -46,7 +46,7 @@ export default [
     shaderKind: "mc_energy_mesh",
     blendMode: "dual_body_glow",
     description: "水密 3D 体素浮雕网格 / 360° 封闭立体曲面 + 实心暗边本体 + 刃口流光与 [0.05..0.5] 泛光标记",
-    params: shared3dParams({ meshMode: "auto", scaleBlocks: 3.4, curvature: 0.55, extrudeDepth: 0.18, glowWeight: 0.85, fresnelPower: 2.0, dissolveSharp: 0.65, noiseSpeed: 1.6 })
+    params: shared3dParams({ meshMode: "auto", scaleBlocks: 3.4, curvature: 0.55, extrudeDepth: 0.045, glowWeight: 0.85, fresnelPower: 2.0, dissolveSharp: 0.65, noiseSpeed: 1.6 })
   },
   {
     id: "mc_ink_gold",
@@ -56,7 +56,7 @@ export default [
     shaderKind: "mc_ink_gold",
     blendMode: "dual_ink_gold",
     description: "预乘浓墨本体（不写泛光）+ 加色逐通道曝光等值金丝与金箔（daozhan_fx 墨刃路线）",
-    params: shared3dParams({ meshMode: "auto", scaleBlocks: 3.6, glowWeight: 0.92, fresnelPower: 1.8, dissolveSharp: 0.72, noiseSpeed: 1.25 })
+    params: shared3dParams({ meshMode: "auto", scaleBlocks: 3.6, extrudeDepth: 0.038, glowWeight: 0.92, fresnelPower: 1.8, dissolveSharp: 0.72, noiseSpeed: 1.25 })
   },
   {
     id: "mc_plasma_volumetric",
@@ -96,6 +96,6 @@ export default [
     shaderKind: "mc_pixel_relief",
     blendMode: "alpha_glow",
     description: "水密体素轮廓雕刻 3D 立体网格 + 封闭斜切侧壁与泛光标记，完整保留自定义/AI 像素主体",
-    params: shared3dParams({ meshMode: "relief3d", scaleBlocks: 3.0, elevation: 1.1, glowWeight: 0.85, fresnelPower: 1.8, dissolveSharp: 0.4, noiseSpeed: 1.0 })
+    params: shared3dParams({ meshMode: "relief3d", scaleBlocks: 3.0, extrudeDepth: 0.08, elevation: 1.1, glowWeight: 0.85, fresnelPower: 1.8, dissolveSharp: 0.4, noiseSpeed: 1.0 })
   }
 ];
