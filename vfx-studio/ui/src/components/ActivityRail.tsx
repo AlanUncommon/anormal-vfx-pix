@@ -1,17 +1,18 @@
 import React from "react";
-import { Box, Layers, Settings, Sparkles } from "lucide-react";
+import { Box, Layers, Settings, Sparkles, Swords } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useStudioStore } from "@ui/store/studio-store";
+import { useStudioStore, type AppSection } from "@ui/store/studio-store";
 
 export const ActivityRail: React.FC = () => {
   const { t } = useTranslation();
   const activeSection = useStudioStore(s => s.activeSection);
   const setActiveSection = useStudioStore(s => s.setActiveSection);
 
-  const items: Array<{ id: "workbench" | "gallery" | "settings"; label: string; icon: React.ReactNode }> = [
-    { id: "workbench", label: t("nav.workbench"), icon: <Layers size={18} /> },
-    { id: "gallery", label: t("nav.gallery"), icon: <Sparkles size={18} /> },
-    { id: "settings", label: t("nav.settings"), icon: <Settings size={18} /> }
+  const items: Array<{ id: AppSection; label: string; shortLabel: string; icon: React.ReactNode }> = [
+    { id: "workbench", label: t("nav.workbench"), shortLabel: t("nav.workbench"), icon: <Layers size={18} /> },
+    { id: "slashfx", label: t("nav.slashfx"), shortLabel: t("nav.slashfxShort"), icon: <Swords size={18} /> },
+    { id: "gallery", label: t("nav.gallery"), shortLabel: t("nav.galleryShort"), icon: <Sparkles size={18} /> },
+    { id: "settings", label: t("nav.settings"), shortLabel: t("nav.settings"), icon: <Settings size={18} /> }
   ];
 
   return (
@@ -23,7 +24,7 @@ export const ActivityRail: React.FC = () => {
       </div>
 
       <div className="v2-rail-top">
-        {items.slice(0, 2).map(it => (
+        {items.slice(0, 3).map(it => (
           <button
             key={it.id}
             type="button"
@@ -32,7 +33,7 @@ export const ActivityRail: React.FC = () => {
             title={it.label}
           >
             {it.icon}
-            <span className="v2-rail-lbl">{it.id === "workbench" ? t("nav.workbench") : t("nav.galleryShort")}</span>
+            <span className="v2-rail-lbl">{it.shortLabel}</span>
           </button>
         ))}
       </div>
