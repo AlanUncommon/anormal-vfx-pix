@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { useStudioStore } from "@ui/store/studio-store";
 import { ActivityRail } from "@ui/components/ActivityRail";
 import { TopWorkspaceBar } from "@ui/components/TopWorkspaceBar";
@@ -8,6 +8,7 @@ import { MultiTrackTimeline } from "@ui/components/MultiTrackTimeline";
 import { StageViewport } from "@ui/components/StageViewport";
 import { PromptComposer } from "@ui/components/PromptComposer";
 import { ReferenceGalleryView } from "@ui/components/ReferenceGalleryView";
+import { SlashFxStudioView } from "@ui/components/SlashFxStudioView";
 import { SettingsView } from "@ui/components/SettingsView";
 import { PaletteEditorModal } from "@ui/components/PaletteEditorModal";
 import { CurveEditorModal } from "@ui/components/CurveEditorModal";
@@ -20,10 +21,17 @@ export const App: React.FC = () => {
   const leftDockOpen = useStudioStore(s => s.leftDockOpen);
   const rightDockOpen = useStudioStore(s => s.rightDockOpen);
   const toast = useStudioStore(s => s.toast);
+  const [slashFxMounted, setSlashFxMounted] = useState(false);
 
   useEffect(() => {
     boot();
   }, [boot]);
+
+  useEffect(() => {
+    if (activeSection === "slashfx" && !slashFxMounted) {
+      setSlashFxMounted(true);
+    }
+  }, [activeSection, slashFxMounted]);
 
   // Global keyboard shortcuts (Cmd/Ctrl+S save, Cmd/Ctrl+Z undo/redo, Delete remove selected nodes)
   useEffect(() => {
@@ -79,6 +87,12 @@ export const App: React.FC = () => {
 
               <StageViewport />
             </div>
+          </div>
+        )}
+
+        {slashFxMounted && (
+          <div style={{ display: activeSection === "slashfx" ? "block" : "none", width: "100%", height: "100%" }}>
+            <SlashFxStudioView active={activeSection === "slashfx"} />
           </div>
         )}
 

@@ -34,7 +34,7 @@ const MAX_UNDO = 50;
 let uidSeq = 1;
 const nextUid = (p: string) => `${p}_${Date.now().toString(36)}_${(uidSeq++).toString(36)}`;
 
-export type AppSection = "workbench" | "gallery" | "settings";
+export type AppSection = "workbench" | "slashfx" | "gallery" | "settings";
 
 export interface StudioSettings {
   theme: "dark" | "light";
@@ -245,6 +245,15 @@ export interface StudioState {
   mergeSelectedIntoComposite: (name?: string) => string | null;
   splitCompositeNode: (compositeId: string) => boolean;
   spawnNode: (kind: string, assetId: string | null, x?: number, y?: number) => string | null;
+  importSlashTrajectoryToWorkbench: (spec: {
+    label: string;
+    elementId: string;
+    paletteId: string;
+    frameStart: number;
+    frameEnd: number;
+    peakFrame: number;
+    geometry: any;
+  }) => string | null;
   autoLayoutNodes: () => void;
   updateStageSetting: (patch: Partial<VfxFile["stage"]>) => void;
   updateStageSize: (width: number, height: number, opts?: { rescaleNodes?: boolean }) => void;
@@ -1259,6 +1268,59 @@ export const useStudioStore = create<StudioState>((set, get) => {
         window.dispatchEvent(new CustomEvent("vfx-focus-node", { detail: { id, x: nx, y: ny, center: true } }));
       }
       return id;
+    },
+
+    importSlashTrajectoryToWorkbench(spec) {
+      const s = get();
+      const tab = s.tabs.find(t => t.path === s.activePath);
+      if (!tab) {
+        s.showToast(i18n.t("slashfx.toastNoActiveProject"));
+        return null;
+      }
+
+      const ribbonId = nextUid("rib");
+      const elemId = nextUid("elem");
+      const palId = nextUid("pal");
+      const texId = nextUid("tex");
+
+      get().mutateActiveFile(f => {
+        const existingNodes = f.graph.nodes;
+        const existingWires = f.graph.wires;
+
+        const palPos = findSmartNodePosition(existingNodes, existingWires, "palette", { workspaceMode: "2d" });
+        const palNode: VfxNode = { id: palId, type: "palette", x: palPos.x, y: palPos.y, data: { paletteId: spec.paletteId } };
+
+        const elemPos = findSmartNodePosition([...existingNodes, palNode], existingWires, "element", { workspaceMode: "2d" });
+        const elemNode: VfxNode = { id: elemId, type: "element", x: elemPos.x, y: elemPos.y, data: { elementId: spec.elementId } };
+
+        const texPos = findSmartNodePosition([...existingNodes, palNode, elemNode], existingWires, "texture", { workspaceMode: "2d" });
+        const texNode: VfxNode = { id: texId, type: "texture", x: texPos.x, y: texPos.y, data: { textureId: "crescent_blade" } };
+
+        const ribPos = findSmartNodePosition([...existingNodes, palNode, elemNode, texNode], existingWires, "ribbon", { workspaceMode: "2d" });
+        const ribNode = makeDefaultRibbonNode(ribbonId, ribPos.x, ribPos.y, spec.label || "SlashFX");
+        ribNode.data = {
+          ...ribNode.data,
+          name: spec.label || "SlashFX",
+          frameStart: spec.frameStart,
+          frameEnd: spec.frameEnd,
+          peakFrame: spec.peakFrame,
+          geometry: structuredClone(spec.geometry)
+        };
+
+        f.graph.nodes.push(palNode, elemNode, texNode, ribNode);
+        f.graph.wires.push(
+          { id: nextUid("w"), from: palId, to: ribbonId, port: "palette" },
+          { id: nextUid("w"), from: elemId, to: ribbonId, port: "element" },
+          { id: nextUid("w"), from: texId, to: ribbonId, port: "texture" }
+        );
+        if (f.playback && spec.frameEnd >= f.playback.frames) {
+          f.playback.frames = Math.min(48, spec.frameEnd + 2);
+        }
+      });
+
+      set({ activeSection: "workbench", workspaceMode: "2d", selectedNodeIds: [ribbonId], activeCompositeChildId: null });
+      get().showToast(i18n.t("slashfx.toastSentToWorkbench", { name: spec.label }));
+      return ribbonId;
     },
 
     autoLayoutNodes() {

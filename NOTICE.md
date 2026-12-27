@@ -47,6 +47,41 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### `KanghyuckMoon/slashfx` & `UnplannedPlayer/SlashFX-Studio` (MIT License)
+
+- **Upstream Engine**: https://github.com/KanghyuckMoon/slashfx
+- **Upstream Studio Editor**: https://github.com/UnplannedPlayer/SlashFX-Studio
+- **Copyright**:
+  - `Copyright (c) 2026 KanghyuckMoon`
+- **License**: MIT License
+- **Usage in This Repository**:
+  - `vfx-studio/ui/public/slashfx/slashfx.wasm` bundles the prebuilt procedural slash rendering WebAssembly module from `KanghyuckMoon/slashfx` / `UnplannedPlayer/SlashFX-Studio`.
+  - `vfx-studio/sdk/core/slashfx-motion.js`, `vfx-studio/ui/src/slashfx/*`, and `vfx-studio/ui/src/components/SlashFxStudioView.tsx` adapt the trajectory editor, 7-element material system, keyframe interpolation, TOML scene compiler, and flipbook ZIP exporter into Anormal VFX Studio alongside pixel-art quantization, 7-step palette mapping, Sprite Export Studio bridging, and 2D Workbench Ribbon conversion.
+
+```text
+MIT License
+
+Copyright (c) 2026 KanghyuckMoon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ---
 
 ## 2. Architectural & Conceptual Inspirations (Clean-Room Implementations)
