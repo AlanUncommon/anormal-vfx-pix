@@ -3,7 +3,7 @@
 # Anormal VFX Pix — Whitebox Four-Layer Composable Pixel VFX Engine & AI Forge Studio
 
 A procedural pixel game VFX (Pixel VFX) and synchronized procedural SFX (DSP SFX) authoring system whose core rendering and audio SDK has **zero runtime external dependencies and ships as pure ES Modules**.
-Built on the orthogonal four-layer whitebox architecture **「Palette → Element Particles → Dynamic Traits → Shape Bodies」**, it ships with the **VFX Studio V2.9** matte frosted-glass node workbench (Web + Electron desktop), a gallery of **60** PixelFX animated reference cards, a free non-square canvas with a professional PNG sprite-sheet export studio, a multi-curve / rotatable-ellipse storyboard sketchpad, a spatiotemporal-contract composite AI forge pipeline, and a **Minecraft (NetEase / Bedrock) 2D/3D export and WebGL1 real-time preview pipeline**.
+Built on the orthogonal four-layer whitebox architecture **「Palette → Element Particles → Dynamic Traits → Shape Bodies」**, it ships with the **VFX Studio V2.10** matte frosted-glass node workbench (Web + Electron desktop), an **offline SlashFX WASM hand-drawn slash workshop**, a gallery of **60** PixelFX animated reference cards, a free non-square canvas with a professional PNG sprite-sheet export studio, a multi-curve / rotatable-ellipse storyboard sketchpad, a spatiotemporal-contract composite AI forge pipeline, and a **Minecraft (NetEase / Bedrock) 2D/3D export and WebGL1 real-time preview pipeline**.
 
 ---
 
@@ -32,6 +32,10 @@ Built for game engines with diverse requirements on texture resolution, frame cr
 Freehand drawing with auto smooth fitting (4 smoothing strengths), pen-style Bezier curves, rotatable circle/ellipse range tools and per-curve individual annotations, paired with staggered frame-window tracks — driving both the **「AI generates composite bodies along curves」** and **「preset brushes」** modes:
 
 ![Multi-Curve Sketch Studio](docs/assets/sketch_studio.png)
+
+### Offline SlashFX WASM Hand-Drawn Slash Workshop (V2.10 · PR #4)
+
+A new **SlashFX** navigation entry opens a 1440×960 hand-drawn slash editor with freehand trajectories, frame-by-frame blade base/tip marking, keyframe interpolation, path presets, reference images/sequences/videos, chroma key and onion skinning. Its offline WASM engine renders Fire, Water, Lightning, Crystal, Light, Poison and Shadow materials. Optional pixel grids, 7-step palette mapping and Bayer dithering connect directly to the PNG Sprite Export Studio, ZIP flipbook export, or a fully pre-wired 2D Ribbon node in the node workbench.
 
 ### Minecraft 3D Shaders & 5-Pass Depth PostFX, Orchestrated in Real Time
 
@@ -81,16 +85,20 @@ One click in the top bar switches between **2D Pixel** and **3D MC** modes (open
    - The visual renderer automatically outputs `impact / energy / headX / headY` telemetry curves; combined with `recipe-forge.js` (a multi-stage physically-modeled synthesis inspired by `earshot`) and the deterministic `sfxCheck` acoustic quality gate, it bakes 44.1kHz stereo WAV in real time. Supports the professional PNG sprite sheet export studio, WAV export and aspect-preserved non-square HD transparent MP4 packaging.
 6. **Minecraft (NetEase / Bedrock) 2D & 3D Export Bridge + Electron Desktop**
    - Offline export of 2D flipbook particles (`vfx.mjs mc`) and 3D parametric meshes + ES100/ES300 GLSL + 5-Pass depth post-processing + Python 2.7 ModSDK runtime (`vfx.mjs mc3d`). Runs in two forms — Web HTTP and `electron-vite` native desktop — sharing the same runtime-agnostic backend core (`vfx-studio/host/`).
+7. **Offline SlashFX WASM Hand-Drawn Slash Workshop**
+   - Integrates the MIT-licensed `KanghyuckMoon/slashfx` / `UnplannedPlayer/SlashFX-Studio` engine with 2–6 Web Workers and 7 offline materials. Includes hand-drawn trajectories, frame-by-frame blade marking, keyframe interpolation, reference media, project JSON and ZIP flipbooks.
+   - Adds optional pixelization, hard alpha cutoff, 7-step palette mapping and 4×4 Bayer dithering, with direct bridges to the professional PNG Sprite Export Studio and a pre-wired 2D Ribbon in the node workbench.
 
 ---
 
 ## Release Highlights
 
+- **V2.10**: New **offline SlashFX WASM hand-drawn slash workshop** (PR #4) with 7 materials, trajectory/frame editing, reference media, pixelization, ZIP flipbooks, PNG Sprite Export Studio integration and a 2D Ribbon workbench bridge.
 - **V2.9**: Free non-square canvas sizing (any `32..512` `W×H`, existing assets never cropped, AI Stage 1/2 and sandbox natively adapted end-to-end, non-square MP4 export) + professional **PNG sprite sheet export studio** (crop strategies / per-frame or per-sheet resolution / custom grid / POT alignment / Nearest & Bilinear).
 - **V2.8**: **60** cards across 10 themes × 4 lifecycle phases forged from the MIT `patch-gg/pixelfx` project; hybrid pixel kernel + `pixelfx-kit.js` primitive library; the bottom **「Creativity ↔ Relevance」** 4-axis slider; element particle node card purification; and a thorough fix for the background-bake race condition that left the stage unrendered after AI generation.
 - **V2.7 – V2.6**: zero-truncation strong inheritance of `@reference card` source code with part-level directed binding (`sourceCardId`), sandbox pixel-craft anti-degradation gate, smart auto palette wiring, lifecycle-classified gallery and a high-craftsmanship rewrite of the 4 basic built-in bodies, plus faster Stage 1 planning and offline/auth fast-fail hardening.
 - **V2.5 – V2.0**: full rebuild as a React 19 + TypeScript + Zustand matte frosted-glass workbench with an Electron desktop app; introducing the 48px navigation rail, hover `+` frictionless wiring, the composite body spatiotemporal contract (`vfx-composite-contract/1`), shared stage coordinate system, dual-pane multi-curve annotation sketchpad, the `.vfxcard` ecosystem, `earshot`-inspired 12-track physical audio and the `sfxCheck` acoustic gate.
-- **Community PRs merged**: PR #1 ([@Moki-fit](https://github.com/Moki-fit), Minecraft 2D/3D bridge and 5-Pass depth post-processing) and PR #2 ([@ZYM-GAME](https://github.com/ZYM-GAME), Codex custom provider HTTP/SSE streaming compatibility).
+- **Community PRs merged**: PR #1 ([@Moki-fit](https://github.com/Moki-fit), Minecraft 2D/3D bridge and 5-Pass depth post-processing), PR #2 ([@ZYM-GAME](https://github.com/ZYM-GAME), Codex custom provider HTTP/SSE streaming compatibility) and PR #4 ([@Moki-fit](https://github.com/Moki-fit), offline SlashFX WASM hand-drawn slash workshop).
 
 For the full reverse-chronological release and bug-fix log, see [CHANGELOG.md](CHANGELOG.md).
 

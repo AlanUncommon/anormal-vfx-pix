@@ -4,6 +4,20 @@
 
 ---
 
+## 2026-12-28
+
+### V2.10 SlashFX 手绘刀光工坊：离线 WASM、像素化与双工作流桥接（PR #4）
+- **离线 SlashFX WASM 渲染与多 Worker 调度 (`ui/public/slashfx/slashfx.wasm` + `ui/src/slashfx/*`)**：
+  - 集成 MIT 开源项目 `KanghyuckMoon/slashfx` 与 `UnplannedPlayer/SlashFX-Studio`，在本机离线生成程序化刀光；内置 2–6 个 Web Worker、优先级队列、逐帧 LRU 缓存与后台预热，服务端补充 `.wasm` 的 `application/wasm` MIME 支持。
+- **手绘轨迹与逐帧标剑编辑器 (`SlashFxStudioView.tsx` + `sdk/core/slashfx-motion.js`)**：
+  - 新增 1440×960 侧视编辑舞台，支持选择、自由手绘、逐帧剑根/剑尖标记、Hermite/Catmull-Rom 关键帧插值、5 套轨迹预设、水平镜像、缩放平移、撤销/重做与缩略图时间轴。
+  - 内置火焰、水流、雷电、水晶、圣光、剧毒与暗影 7 套离线材质，支持多段配色、7 项材质特性滑杆及 32 项动态图层覆盖。
+- **参考媒体与工程互通**：支持单图、3–900 张图片序列及 MP4/WebM 视频导入，提供绿幕抠除和洋葱皮对照；支持 `slashfx-path/1` JSON 工程保存/加载，以及包含 `flipbook.png`、`flipbook.json`、`motion.json`、`path.toml`、`element.toml` 的 ZIP 图集导出。
+- **像素化与既有工作流桥接**：可选 64/96/128/192/256 像素网格、Alpha 硬边截断、任意内置或自定义 7 阶色板映射及 4×4 Bayer 有序抖动；一键进入专业 PNG 精灵图工坊，或将轨迹转换为已连接色板、元素和笔触节点的 2D Ribbon 发往节点工作台。
+- **验证与归属**：真实 WASM 实例化、RGBA/PNG 渲染、轨迹往返、像素量化、ZIP 与 Ribbon 转换均纳入自动化测试；完整测试、Web/Electron 构建及既有 VFX 工程验证通过。第三方版权与 MIT 许可全文已补充至 `NOTICE.md`。
+
+---
+
 ## 2026-12-08
 
 ### V2.9 自由非正方形画布尺寸（全链路 AI 适配、绝不裁边）与专业 PNG 精灵图导出工坊

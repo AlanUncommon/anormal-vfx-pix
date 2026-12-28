@@ -3,7 +3,7 @@
 # Anormal VFX Pix — 白模四层可组合像素特效引擎与 AI 锻造工作室
 
 核心渲染与音效 SDK **零运行时外部依赖、纯 ES Module** 的程序化像素游戏特效（Pixel VFX）与同步程序化音效（DSP SFX）创作系统。  
-采用**「色板 → 元素粒子 → 动态修饰 → 形态对象」**正交四层白模架构，配套 **VFX Studio V2.9** 哑光毛玻璃可视化节点工作台（Web + Electron 桌面端）、**60 套** PixelFX 动态参考卡画廊、自由非正方形画布与专业 PNG 精灵图导出工坊、多曲线/可旋转椭圆分镜画板、时空契约复合 AI 锻造管线，以及 **Minecraft（NetEase / 基岩版）2D/3D 导出与 WebGL1 实时预览管线**。
+采用**「色板 → 元素粒子 → 动态修饰 → 形态对象」**正交四层白模架构，配套 **VFX Studio V2.10** 哑光毛玻璃可视化节点工作台（Web + Electron 桌面端）、**SlashFX 离线 WASM 手绘刀光工坊**、**60 套** PixelFX 动态参考卡画廊、自由非正方形画布与专业 PNG 精灵图导出工坊、多曲线/可旋转椭圆分镜画板、时空契约复合 AI 锻造管线，以及 **Minecraft（NetEase / 基岩版）2D/3D 导出与 WebGL1 实时预览管线**。
 
 ---
 
@@ -32,6 +32,10 @@
 自由手绘自动平滑拟合（4 档平滑强度）、钢笔贝塞尔、可旋转圆/椭圆范围工具与单曲线独立备注，搭配错峰帧窗轨道，支持 **「AI 沿曲线生成复合主体」** 与 **「预设笔触」** 双模式：
 
 ![Multi-Curve Sketch Studio](docs/assets/sketch_studio.png)
+
+### SlashFX 离线 WASM 手绘刀光工坊（V2.10 · PR #4）
+
+左侧导航新增「刀光 / SlashFX」：在 1440×960 舞台上自由绘制剑路或逐帧标记剑根/剑尖，通过离线 WASM 实时预览火焰、水流、雷电、水晶、圣光、剧毒与暗影 7 种材质；支持关键帧插值、轨迹预设、参考图片/序列帧/视频、绿幕与洋葱皮。可切换像素网格、7 阶色板和 Bayer 抖动，一键进入 PNG 精灵图工坊、导出 ZIP 图集，或转换为带完整连线的 2D Ribbon 发往节点工作台。
 
 ### Minecraft 3D 着色器与 5-Pass 深度后处理实时编排
 
@@ -81,16 +85,20 @@
    - 视觉渲染自动输出 `impact / energy / headX / headY` 遥测曲线，结合 `recipe-forge.js`（受 `earshot` 启发的多阶段物理建模合成）与 `sfxCheck` 确定性声学质检实时烘焙 44.1kHz 立体声 WAV；支持专业 PNG 精灵序列图导出工坊、WAV 导出与原比例非正方形高清透明 MP4 封装。
 6. **Minecraft（NetEase / 基岩版）2D & 3D 导出桥接 + Electron 桌面端**
    - 支持离线导出 2D 翻转书粒子（`vfx.mjs mc`）与 3D 参数化网格 + ES100/ES300 GLSL + 5-Pass 深度后处理 + Python 2.7 ModSDK 运行时（`vfx.mjs mc3d`）；提供 Web HTTP 与 `electron-vite` 原生桌面端双运行形态，共享同一套运行时无关后端核心 (`vfx-studio/host/`)。
+7. **SlashFX 离线 WASM 手绘刀光工坊**
+   - 集成 MIT 开源 `KanghyuckMoon/slashfx` / `UnplannedPlayer/SlashFX-Studio`，以 2–6 个 Web Worker 离线渲染 7 种刀光材质；支持手绘轨迹、逐帧标剑、关键帧插值、参考媒体、工程 JSON 与 ZIP 图集。
+   - 可选像素化、Alpha 硬边、7 阶色板映射和 4×4 Bayer 抖动；直接衔接专业 PNG 精灵图工坊及 2D 节点工作台，生成带色板、元素和笔触连线的 Ribbon。
 
 ---
 
 ## 版本演进摘要 (Release Highlights)
 
+- **V2.10**：新增 **SlashFX 离线 WASM 手绘刀光工坊**（PR #4），支持 7 种材质、轨迹与逐帧编辑、参考媒体、像素化、ZIP 图集、PNG 精灵图工坊和 2D Ribbon 工作台桥接。
 - **V2.9**：自由非正方形画布尺寸（`32..512` 任意 `W×H`、既有资产绝不裁边、AI Stage 1/2 与沙盒全链路原生适配、非正方形 MP4 导出）+ 专业 **PNG 精灵序列图导出工坊**（裁边策略 / 单帧或总图分辨率 / 自定义行列网格 / POT 对齐 / Nearest & Bilinear）。
 - **V2.8**：基于 MIT `patch-gg/pixelfx` 全面锻造 **60 套** 10 大题材 × 4 生命周期参考卡、混合像素内核 + `pixelfx-kit.js` 绘元库、底部 **「创造性 ↔ 相关性」** 四维滑动条、元素粒子节点卡片净化，以及彻底修复 AI 生成后后台烘焙竞态导致舞台未即时渲染的问题。
 - **V2.7 – V2.6**：`@参考卡` 源码零截断强继承与部件级定向绑定 (`sourceCardId`)、沙箱像素工艺防退化门禁、智能自动连色板、生命周期分类画廊与 4 大基础内置主体高工艺重写，以及 Stage 1 规划提速与断网/鉴权快速失败加固。
 - **V2.5 – V2.0**：全面重构为 React 19 + TypeScript + Zustand 哑光毛玻璃工作台与 Electron 桌面端；引入 48px 导航轨、悬停 `+` 无阻力连线、复合主体时空契约 (`vfx-composite-contract/1`)、共享舞台坐标体系、双栏多曲线标注画板、`.vfxcard` 生态、`earshot` 灵感 12 轨物理音效与 `sfxCheck` 声学门禁。
-- **社区 PR 合入**：PR #1（[@Moki-fit](https://github.com/Moki-fit)，Minecraft 2D/3D 桥接与 5-Pass 深度后处理）与 PR #2（[@ZYM-GAME](https://github.com/ZYM-GAME)，Codex 自定义 Provider HTTP/SSE 流式兼容）。
+- **社区 PR 合入**：PR #1（[@Moki-fit](https://github.com/Moki-fit)，Minecraft 2D/3D 桥接与 5-Pass 深度后处理）、PR #2（[@ZYM-GAME](https://github.com/ZYM-GAME)，Codex 自定义 Provider HTTP/SSE 流式兼容）与 PR #4（[@Moki-fit](https://github.com/Moki-fit)，SlashFX 离线 WASM 手绘刀光工坊）。
 
 完整按时间倒序的版本迭代与 Bug 修复日志请参阅 [CHANGELOG.md](CHANGELOG.md)。
 
