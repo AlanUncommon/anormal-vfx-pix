@@ -26,6 +26,7 @@ const MIME = {
   ".png": "image/png",
   ".svg": "image/svg+xml",
   ".wav": "audio/wav",
+  ".wasm": "application/wasm",
   ".woff2": "font/woff2"
 };
 
